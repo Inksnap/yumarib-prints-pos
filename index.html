@@ -270,12 +270,11 @@ label{display:block;font-size:13px;font-weight:700;margin:10px 0 4px}
       </div>
       <div class="card" id="customJobCard" style="margin-top:12px">
         <h3 style="margin:0 0 4px">Custom job</h3>
-        <p class="muted" style="margin:0 0 8px">Large Format / UV Print. 1. Choose the type. 2. Type the size. 3. Type the quantity. 4. Type the price yourself. Quantity does not change the amount. The amount you type is the total for this job. Then tap Add custom job to sale.</p>
+        <p class="muted" style="margin:0 0 8px">Large Format / UV Print. 1. Choose the type, or type the job name, e.g. Acrylic UV. 2. Type the size, e.g. A5, A4, or 9 x 15. 3. Type the quantity. 4. Type the price yourself. Quantity does not change the amount. The amount you type is the total for this job. Then tap Add custom job to sale.</p>
         <div class="form-row">
-          <div><label>Job type</label><select id="customType"><option value="SAV Print and Cut" selected>SAV Print and Cut</option><option value="SAV Print Only">SAV Print Only</option><option value="Flex">Flex</option><option value="Other">Other</option></select></div>
-          <div id="customOtherWrap" style="display:none"><label>Job name</label><input id="customOtherName" value="Custom job" placeholder="Job name"></div>
-          <div><label id="customWidthLabel">Width (inches)</label><input id="customWidth" type="number" min="0" step="0.5" placeholder="9"></div>
-          <div><label id="customHeightLabel">Height (inches)</label><input id="customHeight" type="number" min="0" step="0.5" placeholder="15"></div>
+          <div><label>Job type</label><select id="customType"><option value="SAV Print and Cut" selected>SAV Print and Cut</option><option value="SAV Print Only">SAV Print Only</option><option value="Flex">Flex</option><option value="Acrylic UV">Acrylic UV</option><option value="Other">Other</option></select></div>
+          <div><label>Job name</label><input id="customOtherName" placeholder="e.g. Acrylic UV"></div>
+          <div><label>Size - type it, e.g. A5, A4, 9 x 15</label><input id="customSize" placeholder="e.g. A5, A4, 9 x 15"></div>
           <div><label>Quantity</label><input id="customQty" type="number" min="1" step="1" value="1"></div>
           <div><label>Price (&#8358;) - type it yourself *</label><input id="customPrice" type="number" min="0" step="1" placeholder="Type the price yourself"></div>
         </div>
@@ -568,7 +567,7 @@ label{display:block;font-size:13px;font-weight:700;margin:10px 0 4px}
       <h3 style="margin-top:0">Cloud backup (online database)</h3>
       <p class="muted">This protects your data if Chrome data is cleared. When the cloud is connected, every sale is saved online as well as in this browser. If the internet drops, the POS still works from this browser and syncs when it is back.</p>
       <p><strong>Status: <span id="cloudStatus">Not set up yet</span></strong></p>
-      <p class="muted">POS code version: <strong>v47</strong> — if this still says v39 or lower after reload, close Chrome completely and reopen it, the old cached copy is still running.</p>
+      <p class="muted">POS code version: <strong>v48</strong> — if this still says v39 or lower after reload, close Chrome completely and reopen it, the old cached copy is still running.</p>
       <p class="muted" id="cloudStatusDetail">Cloud config is built into the website, no paste needed on this machine. The box below shows the built-in config; only change it here if the Firebase project ever changes.</p>
       <p><strong>This machine:</strong> <span id="machineId">—</span> <span class="muted" id="machineNameLabel"></span></p>
       <label>Machine name (so staff know which machine this is, e.g. Front Desk)</label>
@@ -1730,28 +1729,25 @@ function lfName(type,w,h){
   return null;
 }
 /* ---------- Custom Job (always at the bottom of Sell) ---------- */
-function updateCustomLabels(){
-  var type=$("customType").value;
-  $("customWidthLabel").textContent=type==="Flex"?"Width (feet)":"Width (inches)";
-  $("customHeightLabel").textContent=type==="Flex"?"Height (feet)":"Height (inches)";
-  $("customOtherWrap").style.display=type==="Other"?"":"none";
-}
-["customType","customWidth","customHeight","customQty","customPrice"].forEach(function(id){$(id).addEventListener("input",updateCustomLabels);$(id).addEventListener("change",updateCustomLabels)});
+/* v48: Custom Job size is free text now (A5, A4, 9 x 15), not Width/Height
+   numbers, so there are no width/height labels to update. Job name is always
+   visible. The Large Format card still keeps its own Width/Height numbers. */
+function updateCustomLabels(){}
+["customType","customSize","customOtherName","customQty","customPrice"].forEach(function(id){var el=$(id);if(el){el.addEventListener("input",updateCustomLabels);el.addEventListener("change",updateCustomLabels)}});
 $("addCustomBtn").onclick=function(){
-  var type=$("customType").value,cat=$("customCat").value,w=$("customWidth").value,h=$("customHeight").value;
-  if(!w||!h){$("customErr").textContent="Enter width and height, e.g. SAV Print and Cut 9 and 15.";return}
+  /* v48: Custom Job size is free text, e.g. A5, A4, or 9 x 15. Job name is
+     always visible; if it is empty, the chosen type is the name. */
+  var type=$("customType").value,cat=$("customCat").value;
+  var size=(($("customSize").value||"").trim());
+  if(!size){$("customErr").textContent="Type the size, e.g. A5, A4, or 9 x 15.";return}
   var price=collectedPrice($("customPrice").value);
   if(!price){$("customErr").textContent="Type the price yourself before adding to sale.";return}
   var qty=Math.max(1,Math.floor(Number($("customQty").value||1)));
   $("customErr").textContent="";
-  if(type==="Other"){
-    var nameO=($("customOtherName").value||"Custom job").trim();
-    cart.push({key:uid(),productId:null,name:nameO+" "+w+" x "+h,category:cat,price:price,qty:qty,manualPrice:true,flatAmount:true});
-  }else{
-    var name=lfName(type,w,h);
-    if(!name){$("customErr").textContent="Enter width and height, e.g. SAV Print and Cut 9 and 15.";return}
-    cart.push({key:uid(),productId:null,name:name,category:cat,price:price,qty:qty,manualPrice:true,flatAmount:true});
-  }
+  var base=(($("customOtherName").value||"").trim())||type;
+  if(base==="Other")base="Custom job";
+  var name=(base.toLowerCase().indexOf(size.toLowerCase())>=0)?base:base+" "+size;
+  cart.push({key:uid(),productId:null,name:name,category:cat,price:price,qty:qty,manualPrice:true,flatAmount:true});
   $("customPrice").value="";
   renderSell();
 };
