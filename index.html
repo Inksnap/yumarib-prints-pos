@@ -569,7 +569,7 @@ label{display:block;font-size:13px;font-weight:700;margin:10px 0 4px}
       <h3 style="margin-top:0">Cloud backup (online database)</h3>
       <p class="muted">This protects your data if Chrome data is cleared. When the cloud is connected, every sale is saved online as well as in this browser. If the internet drops, the POS still works from this browser and syncs when it is back.</p>
       <p><strong>Status: <span id="cloudStatus">Not set up yet</span></strong></p>
-      <p class="muted">POS code version: <strong>v49</strong> — if this still says v48 or lower after reload, close Chrome completely and reopen it, the old cached copy is still running.</p>
+      <p class="muted">POS code version: <strong>v50</strong> — if this still says v49 or lower after reload, close Chrome completely and reopen it, the old cached copy is still running.</p>
       <p class="muted" id="cloudStatusDetail">Cloud config is built into the website, no paste needed on this machine. The box below shows the built-in config; only change it here if the Firebase project ever changes.</p>
       <p><strong>This machine:</strong> <span id="machineId">—</span> <span class="muted" id="machineNameLabel"></span></p>
       <label>Machine name (so staff know which machine this is, e.g. Front Desk)</label>
@@ -833,7 +833,7 @@ function load(){
     /* Add any new seeded products (e.g. Lanyards, UV Pen/Diary/Flask, Pressing of Borderless)
        to POS machines that were set up before they existed. Never touch sales/users. */
     seedProducts().forEach(function(sp){if(!state.deletedProductIds[sp.id]&&!state.products.some(function(x){return x.name===sp.name})){state.products.push(sp)}});
-  }catch(e){state=defaultState()}
+  }catch(e){try{var _raw=localStorage.getItem(KEY);if(_raw&&!localStorage.getItem(KEY+"-corrupt-backup"))localStorage.setItem(KEY+"-corrupt-backup",_raw)}catch(e2){}state=defaultState()}
 }
 var lastSaveError="";
 function stateForStorage(){var o={};Object.keys(state).forEach(function(k){o[k]=state[k]});if(state.shop&&!state.shop.logoCustom){var sh={};Object.keys(state.shop).forEach(function(k){if(k!=="logo")sh[k]=state.shop[k]});o.shop=sh}return o}
@@ -1030,25 +1030,29 @@ var lastSyncCounts={mine:0,other:0,total:0};
 function isValidFirebaseConfig(c){return !!(c&&c.apiKey&&c.apiKey.indexOf("AIza")==0&&c.apiKey.length>=20&&c.apiKey.indexOf("redacted")==-1&&c.apiKey.indexOf("\u2026")==-1&&c.projectId&&c.appId)}
 function maskedApiKey(k){return (typeof k==="string"&&k.length>10)?(k.slice(0,6)+"\u2026"+k.slice(-4)):("not set")}
 function getFirebaseConfig(){try{var raw=localStorage.getItem(FIREBASE_CONFIG_KEY);if(raw){var c=JSON.parse(raw);if(isValidFirebaseConfig(c))return c;/* A stored override holding a masked key or any invalid key must never be used: drop it and fall back to the built-in config. */try{localStorage.removeItem(FIREBASE_CONFIG_KEY)}catch(e2){}}}catch(e){}return isValidFirebaseConfig(DEFAULT_FIREBASE_CONFIG)?DEFAULT_FIREBASE_CONFIG:null}
-function cloudSetStatus(s,d){cloudStatusText=s;var el=$("cloudStatus");if(el)el.textContent=s;var el2=$("cloudStatusDetail");if(el2&&d)el2.textContent=d}
+function cloudSetStatus(s,d){cloudStatusText=s;var el=$("cloudStatus");if(el)el.textContent=s;var el2=$("cloudStatusDetail");if(el2&&d)el2.textContent=d;try{renderMachineInfo()}catch(e){}}
 var cloudStatusText="Not set up yet";
 function renderMachineInfo(){
   var el=$("machineId");if(el)el.textContent="POS-"+DEVICE_ID+(getDeviceName()?" ("+getDeviceName()+")":"");
   var nm=$("machineNameInput");if(nm&&document.activeElement!==nm)nm.value=getDeviceName();
-  var sc=$("syncCounts");if(sc)sc.textContent="This machine: "+lastSyncCounts.mine+" sale(s) · Other machines: "+lastSyncCounts.other+" sale(s) · Total merged: "+lastSyncCounts.total+" sale(s).";
+  /* v50: counts always computed live from this browser's state, never stale 0 while sync is running/failing. */
+  var _sales=(state&&state.sales)||[];var _mine=_sales.filter(function(x){return x.deviceId===DEVICE_ID||!x.deviceId}).length;
+  lastSyncCounts={mine:_mine,other:Math.max(0,_sales.length-_mine),total:_sales.length};
+  var sc=$("syncCounts");if(sc)sc.textContent="This machine: "+lastSyncCounts.mine+" sale(s) · Other machines: "+lastSyncCounts.other+" sale(s) · Total merged: "+lastSyncCounts.total+" sale(s). (Counted live from this browser.)";
 }
-function updateSyncCounts(){
-  var mine=(state.sales||[]).filter(function(s){return s.deviceId===DEVICE_ID||!s.deviceId}).length;
-  lastSyncCounts={mine:mine,other:Math.max(0,(state.sales||[]).length-mine),total:(state.sales||[]).length};
-  renderMachineInfo();
-}
-var cloudRetryTimer=null,cloudRetryDelay=15000,cloudSaveBusy=false,cloudSavePending=false;
+function updateSyncCounts(){renderMachineInfo()}
+var cloudRetryTimer=null,cloudRetryDelay=15000,cloudSaveBusy=false,cloudSavePending=false,cloudInitPromise=null,cloudSyncPromise=null,cloudSavePromise=null;
 function scheduleCloudRetry(){if(cloudRetryTimer)return;var d=cloudRetryDelay;cloudRetryDelay=Math.min(120000,cloudRetryDelay*2);cloudRetryTimer=setTimeout(function(){cloudRetryTimer=null;if(cloudReady)syncCloud(true);else initCloud()},d)}
 function queueCloudSync(){if(!getFirebaseConfig())return;if(cloudTimer)clearTimeout(cloudTimer);/* v49: 3s debounce so cloud upload never competes with receipt printing right after Charge. */cloudTimer=setTimeout(function(){saveCloud()},3000)}
 async function initCloud(){
+  if(cloudInitPromise)return cloudInitPromise;
+  cloudInitPromise=initCloudInner();
+  try{return await cloudInitPromise}finally{cloudInitPromise=null}
+}
+async function initCloudInner(){
   var cfg=getFirebaseConfig();
   if(!cfg){cloudSetStatus("Not set up yet","No cloud config is built in. Data is in this browser only, use Download full backup (JSON) regularly.");return}
-  if(cloudReady||cloudBusy)return;
+  if(cloudReady)return;if(cloudBusy)return;
   cloudBusy=true;cloudSetStatus("Connecting to cloud...","");
   try{
     var appMod=await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js");
@@ -1081,11 +1085,11 @@ async function initCloud(){
     cloudReady=true;cloudBusy=false;
     window.__yumaribCloud={db:cloudDb,saveCloud:saveCloud,loadCloud:syncCloud,syncCloud:syncCloud};
     renderMachineInfo();
-    cloudSetStatus("Connected to cloud","Online database is connected. "+cloudAuthLine()+". Sales save online as well as in this browser.");
+    cloudSetStatus("Connected to cloud, syncing...","Online database is connected. Sync is running. "+cloudAuthLine()+". Sales save online as well as in this browser.");
     await syncCloud();
     if(!window.__yumaribSyncTimer){window.__yumaribSyncTimer=setInterval(function(){if(cloudReady&&!cloudSyncBusy)syncCloud(true)},120000)}
     if(!window.__yumaribOnlineHook){window.__yumaribOnlineHook=1;window.addEventListener("online",function(){if(cloudReady)syncCloud(true);else initCloud()})}
-  }catch(e){cloudBusy=false;cloudSetStatus("Cloud error: "+(e&&e.code?e.code+" — ":"")+(e&&e.message?e.message:e),"Check the internet, then tap Sync now. The POS still works from this browser. "+cloudAuthLine())}
+  }catch(e){cloudBusy=false;updateSyncCounts();cloudSetStatus("Cloud error: "+(e&&e.code?e.code+" — ":"")+(e&&e.message?e.message:e),"Check the internet, then tap Sync now. The POS still works from this browser. "+cloudAuthLine())}
 }
 function ownDevicePayload(){
   /* Claim unclaimed legacy records as this machine's, so they are uploaded
@@ -1135,15 +1139,45 @@ function splitDevicePayload(dev){
 }
 async function saveCloud(){
   if(!cloudReady||!cloudDb){scheduleCloudRetry();return false}
-  if(cloudSaveBusy){cloudSavePending=true;return false}
+  if(cloudSavePromise){cloudSavePending=true;return cloudSavePromise}
   cloudSaveBusy=true;
-  try{var _ok=await saveCloudInner();if(_ok)cloudRetryDelay=15000;else scheduleCloudRetry();return _ok}
-  finally{cloudSaveBusy=false;if(cloudSavePending){cloudSavePending=false;queueCloudSync()}}
+  cloudSavePromise=(async function(){try{var _ok=await saveCloudInner();if(_ok)cloudRetryDelay=15000;else scheduleCloudRetry();return _ok}finally{cloudSaveBusy=false;cloudSavePromise=null;if(cloudSavePending){cloudSavePending=false;queueCloudSync()}}})();
+  return cloudSavePromise;
 }
 async function saveCloudInner(){
   try{
     var fsMod=await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
     var dev=ownDevicePayload();
+    /* v50 EMPTY/SHRINK GUARD: never overwrite this machine's cloud chunks
+       with an empty or smaller local state (new profile, cleared/partial
+       browser, corrupt local JSON). Read existing cloud chunks first.
+       Normal flow merges cloud into local in syncCloud before uploading,
+       so local own sales are then >= cloud. A direct save before merge
+       is blocked with exact status instead of destroying cloud data. */
+    try{
+      var _existSnap=await fsMod.getDoc(fsMod.doc(cloudDb,"pos",DEVICE_DOC));
+      if(_existSnap.exists()){
+        var _exist=parseCloudPayload(_existSnap.data());
+        if(_exist&&(_exist.kind==="device"||_exist.sales)){
+          var _cloudSales=(_exist.sales||[]).length,_cloudRecords=0;
+          ["sales","jobs","payments","expenses","closings","customers"].forEach(function(k){_cloudRecords+=(_exist[k]||[]).length});
+          var _cc=Number(_exist.chunkCount||1);
+          for(var _ci=1;_ci<_cc&&_ci<30;_ci++){
+            var _cs=await fsMod.getDoc(fsMod.doc(cloudDb,"pos",DEVICE_DOC+"-c"+(_ci+1)));
+            if(_cs.exists()){var _cp=parseCloudPayload(_cs.data());if(_cp){_cloudSales+=(_cp.sales||[]).length;["sales","jobs","payments","expenses","closings","customers"].forEach(function(k){_cloudRecords+=(_cp[k]||[]).length})}}
+          }
+          var _localOwnSales=(dev.sales||[]).length;
+          if(_cloudSales>_localOwnSales){
+            updateSyncCounts();
+            cloudSetStatus("Sync blocked to protect cloud data: this browser has "+_localOwnSales+" sale(s) for POS-"+DEVICE_ID+" but cloud has "+_cloudSales+" sale(s) ("+_cloudRecords+" records). Nothing was overwritten.","Download full backup (JSON) first. Do not clear Chrome data. Tap Sync now so cloud merges into this browser first, then screenshot Status and counts.");
+            return false;
+          }
+        }
+      }
+    }catch(_guardErr){
+      /* If we cannot verify cloud contents and local own sales are 0, do not risk empty overwrite. */
+      if(!(dev.sales||[]).length){updateSyncCounts();cloudSetStatus("Sync blocked to protect cloud data: could not verify cloud POS-"+DEVICE_ID+" and this browser has 0 own sales. "+((_guardErr&&_guardErr.code)?_guardErr.code+" — ":"")+((_guardErr&&_guardErr.message)?_guardErr.message:_guardErr),"Download full backup (JSON) first. Do not clear Chrome data. Tap Sync now and screenshot Status and counts.");return false}
+    }
     var chunks=splitDevicePayload(dev);
     var prevCount=0;try{prevCount=Number(localStorage.getItem("yumarib-chunk-count-"+DEVICE_ID)||0)||0}catch(e){}
     for(var ci=0;ci<chunks.length;ci++){
@@ -1168,7 +1202,7 @@ async function saveCloudInner(){
     try{
       var shSnap=await fsMod.getDoc(fsMod.doc(cloudDb,"pos",SHARED_DOC));
       var remote=parseCloudPayload(shSnap.exists()?shSnap.data():null);
-      if(remote&&remote.kind==="shared"&&Number(remote.sharedUpdatedAt||0)>Number(state.sharedUpdatedAt||0)){
+      if(remote&&remote.kind==="shared"){/* v50: always merge remote registry/products/users, never overwrite shared doc with empty/smaller local state. */
         /* Remote shared copy is newer, but NEVER drop this machine's
            products/users: merge them into the remote list by id (a
            product added here offline survives) and upload the merged
@@ -1196,21 +1230,26 @@ async function saveCloudInner(){
     updateSyncCounts();
     cloudSetStatus("Connected to cloud","Last synced "+new Date().toLocaleTimeString()+". "+cloudAuthLine()+". Sales from all machines are merged when they come online.");
     return true;
-  }catch(e){cloudSetStatus("Cloud sync failed: "+(e&&e.code?e.code+" — ":"")+(e&&e.message?e.message:e),"The sale is still saved in this browser. Tap Sync now when internet is back. "+cloudAuthLine());return false}
+  }catch(e){updateSyncCounts();cloudSetStatus("Cloud sync failed: "+(e&&e.code?e.code+" — ":"")+(e&&e.message?e.message:e),"The sale is still saved in this browser. Tap Sync now when internet is back. "+cloudAuthLine());return false}
 }
 /* Full merge sync: download every machine's doc + the shared doc, merge
    by record id into this machine, then upload this machine's own doc.
    This is what makes two offline machines add up when they come online.
    quiet=true (periodic / online) does not flash the status on every run. */
 async function syncCloud(quiet){
-  if(!cloudReady||!cloudDb||cloudSyncBusy)return false;
-  cloudSyncBusy=true;
+  if(cloudSyncPromise)return cloudSyncPromise;
+  cloudSyncPromise=syncCloudInner(quiet);
+  try{return await cloudSyncPromise}finally{cloudSyncPromise=null}
+}
+async function syncCloudInner(quiet){
+  if(!cloudReady||!cloudDb){updateSyncCounts();if(!quiet)cloudSetStatus("Cloud sync failed: not connected yet","Tap Sync now. Download full backup (JSON) first if counts look wrong. Do not clear Chrome data.");return false}
+  cloudSyncBusy=true;updateSyncCounts();
   try{
     var fsMod=await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
     /* Auth check first: never read Firestore unauthenticated. */
     if(!cloudAuth||!cloudAuth.currentUser){
-      cloudSyncBusy=false;
-      if(!quiet)cloudSetStatus("Cloud sign-in failed: no Firebase user. "+cloudAuthLine(),"Tap Sync now to sign in again. If it keeps failing, Anonymous sign-in must be Enabled in Firebase console (Authentication > Sign-in method > Anonymous).");
+      cloudSyncBusy=false;updateSyncCounts();
+      cloudSetStatus("Cloud sign-in failed: no Firebase user. "+cloudAuthLine(),"Tap Sync now to sign in again. If it keeps failing, Anonymous sign-in must be Enabled in Firebase console (Authentication > Sign-in method > Anonymous).");
       return false;
     }
     /* NO collection list/query here (that is what failed on the real
@@ -1262,7 +1301,7 @@ async function syncCloud(quiet){
     if(changed&&currentUser)renderAll();else if(changed&&state.users.length){showLogin()}
     updateSyncCounts();
     cloudSyncBusy=false;if(ok&&!syncErrors.length&&!missingChunks)cloudRetryDelay=15000;return ok&&!syncErrors.length&&!missingChunks;
-  }catch(e){cloudSyncBusy=false;scheduleCloudRetry();if(!quiet)cloudSetStatus("Cloud load failed: "+(e&&e.code?e.code+" — ":"")+(e&&e.message?e.message:e),"Using this browser's data. Tap Sync now. "+cloudAuthLine()+". If the error is permission-denied, the Firebase user is not signed in (see Auth above) or the Firestore rules do not allow pos/{docId} for signed-in users.");return false}
+  }catch(e){cloudSyncBusy=false;scheduleCloudRetry();updateSyncCounts();cloudSetStatus("Cloud load failed: "+(e&&e.code?e.code+" — ":"")+(e&&e.message?e.message:e),"Using this browser's data. Tap Sync now. "+cloudAuthLine()+". If the error is permission-denied, the Firebase user is not signed in (see Auth above) or the Firestore rules do not allow pos/{docId} for signed-in users.");return false}
 }
 async function loadCloud(){return syncCloud()}
 function downloadBackup(){
@@ -2519,7 +2558,7 @@ $("saveShopBtn").onclick=function(){
     }catch(e){$("cloudSaved").textContent="That is not a valid Firebase config. Paste the whole JSON object from Firebase."}
   };
   var resetBtn=$("resetFirebaseConfigBtn");if(resetBtn)resetBtn.onclick=function(){try{localStorage.removeItem(FIREBASE_CONFIG_KEY)}catch(e){}var ex2=getFirebaseConfig();if(ex2){var d2={apiKey:"",authDomain:ex2.authDomain,projectId:ex2.projectId,storageBucket:ex2.storageBucket,messagingSenderId:ex2.messagingSenderId,appId:ex2.appId};cfgEl.value=JSON.stringify(d2);var mk2=$("firebaseConfigMasked");if(mk2)mk2.textContent="Built-in key: "+maskedApiKey(ex2.apiKey)+" (masked, shown here only — never saved from this box)";}$("cloudSaved").textContent="Cloud config reset to the built-in key. Syncing now...";cloudReady=false;cloudApplied=false;initCloud()};
-  $("syncNowBtn").onclick=function(){$("cloudSaved").textContent="Syncing all machines...";initCloud().then(function(){return syncCloud()}).then(function(ok){$("cloudSaved").textContent=ok?"Synced. Dashboard now shows sales from all machines.":"Sync failed, see status above.";renderMachineInfo()})};
+  $("syncNowBtn").onclick=function(){$("cloudSaved").textContent="Syncing all machines...";updateSyncCounts();initCloud().then(function(){return syncCloud()}).then(function(ok){updateSyncCounts();$("cloudSaved").textContent=ok?"Synced. Dashboard now shows sales from all machines.":("Sync failed: "+cloudStatusText+" Counts above are live from this browser.")}).catch(function(e){updateSyncCounts();$("cloudSaved").textContent="Sync failed: "+((e&&e.code)?e.code+" — ":"")+((e&&e.message)?e.message:e)})};
   var mn=$("machineNameInput");if(mn){mn.value=getDeviceName();mn.addEventListener("change",function(){setDeviceName(mn.value.trim());renderMachineInfo();queueCloudSync()})}
   renderMachineInfo();
   $("exportBackupBtn").onclick=downloadBackup;
