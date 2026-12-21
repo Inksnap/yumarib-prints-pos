@@ -161,10 +161,12 @@ th{color:var(--dim);font-size:12px;text-transform:uppercase}
 .job-history th,.job-history td{border-bottom:1px solid #999;padding:4px;text-align:left;vertical-align:top;font-size:11px}
 #printArea{display:none}
 @media print{
-  body{background:#fff}
-  body *{visibility:hidden}
-  #printArea,#printArea *{visibility:visible}
-  #printArea{display:block;position:absolute;left:0;top:0;width:100%}
+  /* v49 fast print: remove the whole app from print layout (display:none),
+     do not lay out thousands of dashboard/job rows with visibility:hidden.
+     Only #printArea (the receipt) is rendered for the printer. */
+  html,body{background:#fff;margin:0;padding:0}
+  body>*:not(#printArea){display:none!important}
+  #printArea{display:block!important;position:static;width:100%}
   #printArea .receipt{width:72mm;margin:0 auto;box-shadow:none;border-radius:0;padding:0}
   #printArea .receipt.narrow{width:50mm}
   #printArea .job-history{width:100%;max-width:100%;padding:0}
@@ -182,7 +184,7 @@ label{display:block;font-size:13px;font-weight:700;margin:10px 0 4px}
 .brand-logo{height:44px;width:auto;max-width:230px;object-fit:contain;background:#000;border-radius:6px;padding:0}
 .auth-logo{display:block;height:64px;width:auto;max-width:300px;object-fit:contain;background:#000;border-radius:6px;padding:0;margin:0 auto 14px}
 .receipt .r-logo{background:transparent;border-radius:0;padding:0;display:inline-block}
-.receipt .r-logo img{max-width:200px;max-height:66px;width:200px;height:auto;display:block;filter:grayscale(1);print-color-adjust:exact;-webkit-print-color-adjust:exact}
+.receipt .r-logo img{max-width:200px;max-height:66px;width:200px;height:auto;display:block;print-color-adjust:exact;-webkit-print-color-adjust:exact}
 
 </style>
 </head>
@@ -567,7 +569,7 @@ label{display:block;font-size:13px;font-weight:700;margin:10px 0 4px}
       <h3 style="margin-top:0">Cloud backup (online database)</h3>
       <p class="muted">This protects your data if Chrome data is cleared. When the cloud is connected, every sale is saved online as well as in this browser. If the internet drops, the POS still works from this browser and syncs when it is back.</p>
       <p><strong>Status: <span id="cloudStatus">Not set up yet</span></strong></p>
-      <p class="muted">POS code version: <strong>v48</strong> — if this still says v39 or lower after reload, close Chrome completely and reopen it, the old cached copy is still running.</p>
+      <p class="muted">POS code version: <strong>v49</strong> — if this still says v48 or lower after reload, close Chrome completely and reopen it, the old cached copy is still running.</p>
       <p class="muted" id="cloudStatusDetail">Cloud config is built into the website, no paste needed on this machine. The box below shows the built-in config; only change it here if the Firebase project ever changes.</p>
       <p><strong>This machine:</strong> <span id="machineId">—</span> <span class="muted" id="machineNameLabel"></span></p>
       <label>Machine name (so staff know which machine this is, e.g. Front Desk)</label>
@@ -833,7 +835,9 @@ function load(){
     seedProducts().forEach(function(sp){if(!state.deletedProductIds[sp.id]&&!state.products.some(function(x){return x.name===sp.name})){state.products.push(sp)}});
   }catch(e){state=defaultState()}
 }
-function save(){try{state.updatedAt=Date.now();localStorage.setItem(KEY,JSON.stringify(state))}catch(e){alert("Could not save. Browser storage may be full (logo image too large?).")}queueCloudSync()}
+var lastSaveError="";
+function stateForStorage(){var o={};Object.keys(state).forEach(function(k){o[k]=state[k]});if(state.shop&&!state.shop.logoCustom){var sh={};Object.keys(state.shop).forEach(function(k){if(k!=="logo")sh[k]=state.shop[k]});o.shop=sh}return o}
+function save(){try{state.updatedAt=Date.now();localStorage.setItem(KEY,JSON.stringify(stateForStorage()));lastSaveError=""}catch(e){/* v49: never block Charge/print with an alert. Sale stays in memory + cloud queue; warning shows in Admin status and success box. */lastSaveError="Browser storage full, sale kept in memory and queued for cloud. Download full backup (JSON) in Admin > Shop.";try{cloudSetStatus("Local save failed: browser storage full","Download full backup (JSON) in Admin > Shop. Do not clear Chrome data.")}catch(e2){}}queueCloudSync()}
 
 
 /* ---------- multi-machine merge (pure: no DOM, no cloud) ----------
@@ -1038,7 +1042,9 @@ function updateSyncCounts(){
   lastSyncCounts={mine:mine,other:Math.max(0,(state.sales||[]).length-mine),total:(state.sales||[]).length};
   renderMachineInfo();
 }
-function queueCloudSync(){if(!getFirebaseConfig())return;if(cloudTimer)clearTimeout(cloudTimer);cloudTimer=setTimeout(function(){saveCloud()},800)}
+var cloudRetryTimer=null,cloudRetryDelay=15000,cloudSaveBusy=false,cloudSavePending=false;
+function scheduleCloudRetry(){if(cloudRetryTimer)return;var d=cloudRetryDelay;cloudRetryDelay=Math.min(120000,cloudRetryDelay*2);cloudRetryTimer=setTimeout(function(){cloudRetryTimer=null;if(cloudReady)syncCloud(true);else initCloud()},d)}
+function queueCloudSync(){if(!getFirebaseConfig())return;if(cloudTimer)clearTimeout(cloudTimer);/* v49: 3s debounce so cloud upload never competes with receipt printing right after Charge. */cloudTimer=setTimeout(function(){saveCloud()},3000)}
 async function initCloud(){
   var cfg=getFirebaseConfig();
   if(!cfg){cloudSetStatus("Not set up yet","No cloud config is built in. Data is in this browser only, use Download full backup (JSON) regularly.");return}
@@ -1078,7 +1084,7 @@ async function initCloud(){
     cloudSetStatus("Connected to cloud","Online database is connected. "+cloudAuthLine()+". Sales save online as well as in this browser.");
     await syncCloud();
     if(!window.__yumaribSyncTimer){window.__yumaribSyncTimer=setInterval(function(){if(cloudReady&&!cloudSyncBusy)syncCloud(true)},120000)}
-    window.addEventListener("online",function(){if(cloudReady)syncCloud(true)});
+    if(!window.__yumaribOnlineHook){window.__yumaribOnlineHook=1;window.addEventListener("online",function(){if(cloudReady)syncCloud(true);else initCloud()})}
   }catch(e){cloudBusy=false;cloudSetStatus("Cloud error: "+(e&&e.code?e.code+" — ":"")+(e&&e.message?e.message:e),"Check the internet, then tap Sync now. The POS still works from this browser. "+cloudAuthLine())}
 }
 function ownDevicePayload(){
@@ -1090,7 +1096,7 @@ function ownDevicePayload(){
     sales:ownRecords(state.sales),jobs:ownRecords(state.jobs),payments:ownRecords(state.payments),
     expenses:ownRecords(state.expenses),closings:ownRecords(state.closings),customers:ownRecords(state.customers)};
 }
-function sharedPayload(){return {kind:"shared",sharedUpdatedAt:state.sharedUpdatedAt||0,updatedAt:Date.now(),deviceIds:knownDeviceIds(),products:state.products,users:state.users,shop:state.shop,deletedProductIds:state.deletedProductIds||{}}}
+function sharedPayload(){var sh={};if(state.shop)Object.keys(state.shop).forEach(function(k){if(k!=="logo"||state.shop.logoCustom)sh[k]=state.shop[k]});return {kind:"shared",sharedUpdatedAt:state.sharedUpdatedAt||0,updatedAt:Date.now(),deviceIds:knownDeviceIds(),products:state.products,users:state.users,shop:sh,deletedProductIds:state.deletedProductIds||{}}}
 /* ---------- Chunked cloud sync (v47, 2026-11-25) ----------
    ROOT CAUSE: POS-J38T had 1441 sales, its own device payload was over
    ~900 KB, so saveCloud() returned false and never uploaded anything.
@@ -1105,19 +1111,20 @@ function sharedPayload(){return {kind:"shared",sharedUpdatedAt:state.sharedUpdat
    is counted exactly once. Stale extra chunks are ignored because
    readers only read up to chunkCount in the main doc, and saveCloud
    also tries to delete chunks beyond the new count. */
-var CHUNK_LIMIT=650000;
+var CHUNK_LIMIT=600000;
+function byteLen(str){try{return new TextEncoder().encode(str).length}catch(e){return str.length}}
 function splitDevicePayload(dev){
   var lists=["sales","jobs","payments","expenses","closings","customers"];
   var chunks=[];
   var cur=null,curSize=0;
   function newChunk(){
     cur={kind:"device",deviceId:dev.deviceId,deviceName:dev.deviceName,updatedAt:dev.updatedAt,chunkIndex:chunks.length,chunkCount:0,sales:[],jobs:[],payments:[],expenses:[],closings:[],customers:[]};
-    chunks.push(cur);curSize=JSON.stringify(cur).length;return cur;
+    chunks.push(cur);curSize=byteLen(JSON.stringify(cur));return cur;
   }
   newChunk();
   lists.forEach(function(k){
     (dev[k]||[]).forEach(function(r){
-      var rLen=1000;try{rLen=JSON.stringify(r).length+1}catch(e){}
+      var rLen=1000;try{rLen=byteLen(JSON.stringify(r))+1}catch(e){}
       var hasAny=lists.some(function(k2){return cur[k2].length});
       if(hasAny&&curSize+rLen>CHUNK_LIMIT)newChunk();
       cur[k].push(r);curSize+=rLen;
@@ -1127,7 +1134,13 @@ function splitDevicePayload(dev){
   return chunks;
 }
 async function saveCloud(){
-  if(!cloudReady||!cloudDb)return false;
+  if(!cloudReady||!cloudDb){scheduleCloudRetry();return false}
+  if(cloudSaveBusy){cloudSavePending=true;return false}
+  cloudSaveBusy=true;
+  try{var _ok=await saveCloudInner();if(_ok)cloudRetryDelay=15000;else scheduleCloudRetry();return _ok}
+  finally{cloudSaveBusy=false;if(cloudSavePending){cloudSavePending=false;queueCloudSync()}}
+}
+async function saveCloudInner(){
   try{
     var fsMod=await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
     var dev=ownDevicePayload();
@@ -1135,7 +1148,7 @@ async function saveCloud(){
     var prevCount=0;try{prevCount=Number(localStorage.getItem("yumarib-chunk-count-"+DEVICE_ID)||0)||0}catch(e){}
     for(var ci=0;ci<chunks.length;ci++){
       var chunkJson=JSON.stringify(chunks[ci]);
-      if(chunkJson.length>900000){cloudSetStatus("Connected to cloud — this machine's data is too large to sync (over ~900 KB)","Use Download full backup (JSON) and clear old sales if needed.");return false}
+      if(byteLen(chunkJson)>900000){cloudSetStatus("Connected to cloud — this machine's data is too large to sync (over ~900 KB)","Use Download full backup (JSON) and clear old sales if needed.");return false}
       var docId=ci===0?DEVICE_DOC:DEVICE_DOC+"-c"+(ci+1);
       await fsMod.setDoc(fsMod.doc(cloudDb,"pos",docId),{data:chunkJson,updatedAt:Date.now(),deviceId:DEVICE_ID,shop:state.shop&&state.shop.name?state.shop.name:"YUMARIB PRINTS"});
     }
@@ -1151,7 +1164,7 @@ async function saveCloud(){
        has a NEWER shared copy, keep its products/users and only add
        our device id to its registry, never overwrite it. */
     var sh=sharedPayload();var shJson=JSON.stringify(sh);
-    if(shJson.length>900000){cloudSetStatus("Connected to cloud — shop settings too large to sync","Products/users are saved in this browser. Sales on this machine did sync.");return true}
+    if(byteLen(shJson)>900000){/* Still register this device so other machines can find it. */try{var regSnap=await fsMod.getDoc(fsMod.doc(cloudDb,"pos",SHARED_DOC));var reg=parseCloudPayload(regSnap.exists()?regSnap.data():null)||{kind:"shared",sharedUpdatedAt:0,products:[],users:[],shop:{},deletedProductIds:{}};var rids={};(reg.deviceIds||[]).concat(knownDeviceIds()).forEach(function(x){if(typeof x==="string")rids[x]=1});reg.deviceIds=Object.keys(rids);reg.updatedAt=Date.now();if(byteLen(JSON.stringify(reg))<=900000)await fsMod.setDoc(fsMod.doc(cloudDb,"pos",SHARED_DOC),{data:JSON.stringify(reg),updatedAt:Date.now()})}catch(e3){}cloudSetStatus("Connected to cloud — shop settings too large to sync","Sales on this machine did sync and this machine is registered. Products/users are saved in this browser.");return true}
     try{
       var shSnap=await fsMod.getDoc(fsMod.doc(cloudDb,"pos",SHARED_DOC));
       var remote=parseCloudPayload(shSnap.exists()?shSnap.data():null);
@@ -1168,14 +1181,17 @@ async function saveCloud(){
         remote.sharedUpdatedAt=Math.max(Number(remote.sharedUpdatedAt||0),Number(state.sharedUpdatedAt||0));
         remote.updatedAt=Date.now();
         state.products=remote.products;state.users=remote.users;state.deletedProductIds=remote.deletedProductIds;state.sharedUpdatedAt=remote.sharedUpdatedAt;
-        try{localStorage.setItem(KEY,JSON.stringify(state))}catch(e){}
+        try{localStorage.setItem(KEY,JSON.stringify(stateForStorage()))}catch(e){}
         await fsMod.setDoc(fsMod.doc(cloudDb,"pos",SHARED_DOC),{data:JSON.stringify(remote),updatedAt:Date.now(),shop:state.shop&&state.shop.name?state.shop.name:"YUMARIB PRINTS"});
         rememberDeviceIds(remote.deviceIds);
       }else{
         await fsMod.setDoc(fsMod.doc(cloudDb,"pos",SHARED_DOC),{data:shJson,updatedAt:Date.now(),shop:state.shop&&state.shop.name?state.shop.name:"YUMARIB PRINTS"});
       }
     }catch(e){
-      await fsMod.setDoc(fsMod.doc(cloudDb,"pos",SHARED_DOC),{data:shJson,updatedAt:Date.now(),shop:state.shop&&state.shop.name?state.shop.name:"YUMARIB PRINTS"});
+      /* v49: device chunks already uploaded. A shared-doc failure must not
+         report the whole sync as failed. Try once more, then warn plainly. */
+      try{await fsMod.setDoc(fsMod.doc(cloudDb,"pos",SHARED_DOC),{data:shJson,updatedAt:Date.now(),shop:state.shop&&state.shop.name?state.shop.name:"YUMARIB PRINTS"})}
+      catch(e2){updateSyncCounts();cloudSetStatus("Sales synced, shop settings sync failed: "+(e2&&e2.code?e2.code+" — ":"")+(e2&&e2.message?e2.message:e2),"This machine's sales uploaded. Tap Sync now to retry settings and machine registration.");return false}
     }
     updateSyncCounts();
     cloudSetStatus("Connected to cloud","Last synced "+new Date().toLocaleTimeString()+". "+cloudAuthLine()+". Sales from all machines are merged when they come online.");
@@ -1213,7 +1229,9 @@ async function syncCloud(quiet){
         }
       }
     }catch(e){throw e}
+    var syncErrors=[],missingChunks=0;
     for(var i=0;i<deviceIds.length;i++){
+     try{
       var docId="device-"+deviceIds[i];
       var snap=await fsMod.getDoc(fsMod.doc(cloudDb,"pos",docId));
       if(!snap.exists())continue;
@@ -1228,21 +1246,23 @@ async function syncCloud(quiet){
       if(payload.kind==="device"&&cc>1){
         for(var ci2=1;ci2<cc;ci2++){
           var csnap=await fsMod.getDoc(fsMod.doc(cloudDb,"pos",docId+"-c"+(ci2+1)));
-          if(!csnap.exists())continue;
+          if(!csnap.exists()){missingChunks++;continue}
           var cpayload=parseCloudPayload(csnap.data());
           if(!cpayload)continue;
           if(cpayload.kind==="device-chunk"&&Number(cpayload.chunkIndex||0)===ci2){var n3=mergeCloudRecords(state,cpayload);if(n3)changed=true}
           else if(cpayload.sales||cpayload.jobs){var n4=mergeCloudRecords(state,cpayload);if(n4)changed=true}
         }
       }
+     }catch(devErr){syncErrors.push(deviceIds[i]+": "+(devErr&&devErr.code?devErr.code+" ":"")+(devErr&&devErr.message?devErr.message:devErr))}
     }
-    if(changed){try{localStorage.setItem(KEY,JSON.stringify(state))}catch(e){}}
+    if(changed){try{localStorage.setItem(KEY,JSON.stringify(stateForStorage()))}catch(e){}}
     var ok=await saveCloud();
-    if(ok&&!quiet)cloudSetStatus("Connected to cloud","Synced "+new Date().toLocaleTimeString()+" — "+lastSyncCounts.total+" sale(s) merged from all machines. "+cloudAuthLine());
+    if(syncErrors.length||missingChunks){cloudSetStatus("Sync incomplete: "+(missingChunks?missingChunks+" chunk(s) missing. ":"")+(syncErrors.length?syncErrors.join("; "):""),"Merged what could be read and uploaded this machine. Tap Sync now to retry. Do not clear Chrome data.");scheduleCloudRetry()}
+    else if(ok&&!quiet)cloudSetStatus("Connected to cloud","Synced "+new Date().toLocaleTimeString()+" — "+lastSyncCounts.total+" sale(s) merged from all machines. "+cloudAuthLine());
     if(changed&&currentUser)renderAll();else if(changed&&state.users.length){showLogin()}
     updateSyncCounts();
-    cloudSyncBusy=false;return ok;
-  }catch(e){cloudSyncBusy=false;if(!quiet)cloudSetStatus("Cloud load failed: "+(e&&e.code?e.code+" — ":"")+(e&&e.message?e.message:e),"Using this browser's data. Tap Sync now. "+cloudAuthLine()+". If the error is permission-denied, the Firebase user is not signed in (see Auth above) or the Firestore rules do not allow pos/{docId} for signed-in users.");return false}
+    cloudSyncBusy=false;if(ok&&!syncErrors.length&&!missingChunks)cloudRetryDelay=15000;return ok&&!syncErrors.length&&!missingChunks;
+  }catch(e){cloudSyncBusy=false;scheduleCloudRetry();if(!quiet)cloudSetStatus("Cloud load failed: "+(e&&e.code?e.code+" — ":"")+(e&&e.message?e.message:e),"Using this browser's data. Tap Sync now. "+cloudAuthLine()+". If the error is permission-denied, the Firebase user is not signed in (see Auth above) or the Firestore rules do not allow pos/{docId} for signed-in users.");return false}
 }
 async function loadCloud(){return syncCloud()}
 function downloadBackup(){
@@ -1606,7 +1626,8 @@ function addToCart(p){
   renderSell();
 }
 
-function splitTotal(){return splitPayments.reduce(function(a,p){return a+Math.max(0,Math.floor(Number(p.amount)||0))},0)}
+function splitTotal(){/* v49: blank method never counts as paid. */return splitPayments.reduce(function(a,p){return a+(p.method?Math.max(0,Math.floor(Number(p.amount)||0)):0)},0)}
+function splitBlankAmount(){return splitPayments.reduce(function(a,p){return a+(!p.method?Math.max(0,Math.floor(Number(p.amount)||0)):0)},0)}
 function splitCashTotal(){return splitPayments.filter(function(p){return p.method==="Cash"}).reduce(function(a,p){return a+Math.max(0,Math.floor(Number(p.amount)||0))},0)}
 function renderSplitRows(){
   var box=$("splitPayments");if(!box)return;
@@ -1614,7 +1635,7 @@ function renderSplitRows(){
   splitPayments.forEach(function(row,idx){
     var div=document.createElement("div");
     div.style.cssText="display:flex;gap:8px;align-items:center;margin-top:8px";
-    div.innerHTML='<select style="width:110px" aria-label="Payment method"><option'+(row.method==="Cash"?" selected":"")+'>Cash</option><option'+(row.method==="POS"?" selected":"")+'>POS</option><option'+(row.method==="Transfer"?" selected":"")+'>Transfer</option></select>'+
+    div.innerHTML='<select style="width:110px" aria-label="Payment method"><option value=""'+(!row.method?" selected":"")+'>Select</option><option'+(row.method==="Cash"?" selected":"")+'>Cash</option><option'+(row.method==="POS"?" selected":"")+'>POS</option><option'+(row.method==="Transfer"?" selected":"")+'>Transfer</option></select>'+
       '<input type="number" min="0" step="1" style="flex:1" placeholder="Amount ₦" aria-label="Payment amount" value="'+(row.amount||"")+'">'+
       (splitPayments.length>1?'<button class="btn-ghost btn btn-sm" type="button" aria-label="Remove this payment">✕</button>':"");
     var sel=div.querySelector("select"),inp=div.querySelector("input"),rm=div.querySelector("button");
@@ -1643,9 +1664,9 @@ function refreshCartTotals(){
   var cash=Number($("cashReceived").value||0);
   $("cashChange").textContent=fmt(Math.max(0,cash-cashPart));
   $("chargeBtn").disabled=cart.length===0||calc.total<=0;
-  $("chargeHint").textContent=bal>0?"Part payment: "+fmt(bal)+" will stay as balance on the customer. Add the customer name above.":"";
+  $("chargeHint").textContent=splitBlankAmount()>0?"Select payment method for "+fmt(splitBlankAmount())+" before Charge. Blank does not count as paid.":(bal>0?"Part payment: "+fmt(bal)+" will stay as balance on the customer. Add the customer name above.":"");
 }
-var splitPayments=[{method:"Cash",amount:0}], splitTouched=false;
+var splitPayments=[{method:"",amount:0}], splitTouched=false;
 function renderCart(){
   syncPaidDefaults();
   if(!$("splitPayments").children.length)renderSplitRows();
@@ -1703,12 +1724,10 @@ $("cashReceived").addEventListener("input",function(){$("cashReceived").dataset.
 $("addSplitBtn").onclick=function(){
   var calc=calcSale(cart,$("discountedPrice").value);
   var remaining=Math.max(0,calc.total-splitTotal());
-  var used={};splitPayments.forEach(function(p){used[p.method]=1});
-  var method=!used["Transfer"]?"Transfer":(!used["POS"]?"POS":(!used["Cash"]?"Cash":"Transfer"));
-  splitPayments.push({method:method,amount:remaining});
+  splitPayments.push({method:"",amount:remaining});
   splitTouched=true;renderSplitRows();refreshCartTotals();
 };
-$("clearCartBtn").onclick=function(){cart=[];splitPayments=[{method:"Cash",amount:0}];splitTouched=false;delete $("cashReceived").dataset.touched;$("discountedPrice").value="";$("custName").value="";$("custPhone").value="";renderSplitRows();renderSell();resetCartScroll()};
+$("clearCartBtn").onclick=function(){cart=[];splitPayments=[{method:"",amount:0}];splitTouched=false;delete $("cashReceived").dataset.touched;$("discountedPrice").value="";$("custName").value="";$("custPhone").value="";renderSplitRows();renderSell();resetCartScroll()};
 /* ---------- Large Format: simple manual entry, no automatic calculation ----------
    Like the first version: 1. Choose the type. 2. Type the size.
    3. Type the quantity. 4. Type the price yourself. Then Add to sale.
@@ -1848,11 +1867,12 @@ function ensureJobsFromSales(){
 $("chargeBtn").onclick=function(){
   var calc=calcSale(cart,$("discountedPrice").value);
   if(!cart.length||calc.total<=0)return;
+  if(splitBlankAmount()>0){alert("Select payment method for "+fmt(splitBlankAmount())+" before Charge.");var _bs=$("splitPayments").querySelector("select");if(_bs)_bs.focus();return}
   var paid=splitTotal(),name=$("custName").value.trim(),phone=$("custPhone").value.trim();
   if(paid<0||paid>calc.total){alert("Amount paid must be between ₦0 and the total.");return}
   var balance=calc.total-paid;
   if(balance>0&&!name){alert("Add the customer name above so the balance can stay on their account.");return}
-  var payments=splitPayments.filter(function(p){return Math.floor(Number(p.amount)||0)>0}).map(function(p){return {method:p.method,amount:Math.floor(Number(p.amount)||0)}});
+  var payments=splitPayments.filter(function(p){return p.method&&Math.floor(Number(p.amount)||0)>0}).map(function(p){return {method:p.method,amount:Math.floor(Number(p.amount)||0)}});
   var cashPart=splitCashTotal();
   var cashReceived=cashPart>0?Number($("cashReceived").value||0):0;
   if(cashPart>0&&cashReceived<cashPart){alert("Cash received is less than the cash part of "+fmt(cashPart)+".");return}
@@ -1874,19 +1894,22 @@ $("chargeBtn").onclick=function(){
   /* Sale is saved first (localStorage + cloud queue inside save()), so the
      sale is never lost if the print dialog is cancelled or paper runs out. */
   save();lastSaleId=sale.id;
-  cart=[];splitPayments=[{method:"Cash",amount:0}];splitTouched=false;delete $("cashReceived").dataset.touched;
+  cart=[];splitPayments=[{method:"",amount:0}];splitTouched=false;delete $("cashReceived").dataset.touched;
   $("discountedPrice").value="";$("custName").value="";$("custPhone").value="";$("cashReceived").value="";
-  $("successText").textContent="Receipt "+sale.receiptNo+" · "+fmt(sale.total)+(sale.balance>0?" · Balance "+fmt(sale.balance)+" on "+sale.customerName:" · Paid in full")+" · Printing receipt automatically…";
+  $("successText").textContent="Receipt "+sale.receiptNo+" · "+fmt(sale.total)+(sale.balance>0?" · Balance "+fmt(sale.balance)+" on "+sale.customerName:" · Paid in full")+" · Printing receipt automatically…"+(lastSaveError?" "+lastSaveError:"");
   $("successModal").classList.add("open");
   renderSplitRows();
-  renderAll();
+  /* v49: do NOT renderAll() (dashboard+jobs+products+admin, thousands of
+     rows as data grows) before printing. That was the slow/error step
+     before the print dialog. Refresh Sell now, full render after print. */
+  renderSell();
   resetCartScroll();
   /* After Charge: print the receipt automatically, then go back to Sell
      automatically (see the afterprint handler below). The print dialog is
      opened from this Charge click, a short delay only lets the success
      message show first. */
   autoReturnAfterPrint=sale.id;
-  setTimeout(function(){var s=getSale(sale.id);if(s)printReceipt(s)},350);
+  setTimeout(function(){var s=getSale(sale.id);if(s)printReceipt(s)},80);
 };
 function resetCartScroll(){var p=document.querySelector(".cart-panel");if(p)p.scrollTop=0}
 function backToSell(){
@@ -1906,6 +1929,7 @@ window.addEventListener("afterprint",function(){
      print after Charge, never for a manual reprint from Dashboard/Admin. */
   if(!autoReturnAfterPrint)return;
   backToSell();
+  setTimeout(function(){try{renderAll()}catch(e){}},300);
 });
 $("doneBtn").onclick=function(){backToSell()};
 $("reprintLastBtn").onclick=function(){var s=getSale(lastSaleId);if(s)printReceipt(s)};
@@ -1951,9 +1975,10 @@ function receiptText(s){
   return lines.join("\n");
 }
 function printReceipt(s){
-  $("printArea").innerHTML=receiptHtml(s);
-  $("receiptBody").innerHTML=receiptHtml(s);
-  window.print();
+  if(!s)return;
+  try{$("printArea").innerHTML=receiptHtml(s)}
+  catch(e){try{$("printArea").innerHTML='<div class="receipt"><pre style="white-space:pre-wrap;font-family:monospace">'+esc(receiptText(s))+"</pre></div>"}catch(e2){}}
+  try{window.print()}catch(e){alert("Print could not start. Sale is saved. Use Reprint last receipt.")}
 }
 function showReceipt(s){$("receiptBody").innerHTML=receiptHtml(s);$("receiptModal").classList.add("open");$("receiptModal").dataset.saleId=s.id}
 $("receiptClose").onclick=function(){$("receiptModal").classList.remove("open")};
@@ -2052,12 +2077,12 @@ function printDashboardTotals(){
   var d=$("dashDate").value||todayStr();
   var list=salesOn(d);
   $("printArea").innerHTML=totalsSheetHtml(d,list,augmentedCatTotals(list,d,d),d,d);
-  window.print();
+  try{window.print()}catch(e){}
 }
 function printReportTotals(){
   var r=renderReport();
   $("printArea").innerHTML=totalsSheetHtml(r.from+" to "+r.to,r.list,augmentedCatTotals(r.list,r.from,r.to),r.from,r.to);
-  window.print();
+  try{window.print()}catch(e){}
 }
 $("printTotalsBtn").onclick=function(){printDashboardTotals()};
 /* ---------- dashboard expenses ----------
@@ -2157,7 +2182,7 @@ function jobHistoryPrintHtml(j){
     return '<tr><td>'+esc(fmtDT(h.at))+'</td><td>'+esc(h.by||"—")+'</td><td><strong>'+esc(h.action)+'</strong></td><td>'+esc(h.detail||"")+'</td></tr>'}).join("")+'</table>'+
   '<p style="text-align:center;margin-top:10px">End of history for '+esc(j.jobNo||"")+'</p></div>';
 }
-function printJobHistory(j){if(!j)return;$("printArea").innerHTML=jobHistoryPrintHtml(j);window.print()}
+function printJobHistory(j){if(!j)return;$("printArea").innerHTML=jobHistoryPrintHtml(j);try{window.print()}catch(e){}}
 function printJobsHistoryRange(){
   var from=$("jobHistFrom").value,to=$("jobHistTo").value;
   if(!from||!to){alert("Choose a From date and a To date first.");return}
