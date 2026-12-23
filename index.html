@@ -562,6 +562,8 @@ label{display:block;font-size:13px;font-weight:700;margin:10px 0 4px}
     <label>Receipt paper width</label>
     <div style="display:flex;gap:16px"><label style="display:flex;gap:6px;align-items:center"><input type="radio" name="paper" value="80" id="paper80" style="width:auto"> 80mm (Xprinter XP-80T, default)</label>
     <label style="display:flex;gap:6px;align-items:center"><input type="radio" name="paper" value="58" id="paper58" style="width:auto"> 58mm</label></div>
+    <label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="autoPrintToggle" style="width:auto" checked> Print receipt automatically after Charge (this machine only)</label>
+    <p class="muted">Default ON. Turn it off only on a machine that should not print: the sale still saves, syncs to cloud and shows on Dashboard, with no print box. This setting is stored on this machine only and does not change the shop machine.</p>
     <button class="btn" id="saveShopBtn" style="margin-top:12px">Save shop settings</button>
     <p id="shopSaved" class="ok"></p>
     <p class="muted">Printer: set your Xprinter XP-80T as the Default Printer in Windows, then use Print receipt. Paper width here must match the paper loaded in the printer.</p>
@@ -569,7 +571,7 @@ label{display:block;font-size:13px;font-weight:700;margin:10px 0 4px}
       <h3 style="margin-top:0">Cloud backup (online database)</h3>
       <p class="muted">This protects your data if Chrome data is cleared. When the cloud is connected, every sale is saved online as well as in this browser. If the internet drops, the POS still works from this browser and syncs when it is back.</p>
       <p><strong>Status: <span id="cloudStatus">Not set up yet</span></strong></p>
-      <p class="muted">POS code version: <strong>v51</strong> — if this still says v50 or lower after reload, close Chrome completely and reopen it, the old cached copy is still running.</p>
+      <p class="muted">POS code version: <strong>v52</strong> — if this still says v51 or lower after reload, close Chrome completely and reopen it, the old cached copy is still running.</p>
       <p class="muted" id="cloudStatusDetail">Cloud config is built into the website, no paste needed on this machine. The box below shows the built-in config; only change it here if the Firebase project ever changes.</p>
       <p><strong>This machine:</strong> <span id="machineId">—</span> <span class="muted" id="machineNameLabel"></span></p>
       <label>Machine name (so staff know which machine this is, e.g. Front Desk)</label>
@@ -666,6 +668,13 @@ function getDeviceId(){try{var d=localStorage.getItem(DEVICE_ID_KEY);if(d&&/^[A-
 var DEVICE_ID=getDeviceId();
 function getDeviceName(){try{return localStorage.getItem(DEVICE_NAME_KEY)||""}catch(e){return ""}}
 function setDeviceName(n){try{localStorage.setItem(DEVICE_NAME_KEY,n||"")}catch(e){}}
+/* v52: per-machine auto-print. Stored only in this browser's
+   localStorage, never in shared state/cloud, so turning it off here
+   (e.g. a recovery entry with no printer) does not stop the shop
+   machine printing. Default ON: only an explicit "0" turns it off. */
+var AUTO_PRINT_KEY="yumarib-auto-print";
+function autoPrintEnabled(){try{return localStorage.getItem(AUTO_PRINT_KEY)!=="0"}catch(e){return true}}
+function setAutoPrintEnabled(on){try{localStorage.setItem(AUTO_PRINT_KEY,on?"1":"0")}catch(e){}}
 /* Stamp a record with the machine that last changed it, so the merge can
    tell a new version from an old one. deviceId is who created it. */
 function touchRecord(r){if(!r)return r;r._syncAt=Date.now();r._modifiedBy=DEVICE_ID;if(!r.deviceId)r.deviceId=DEVICE_ID;return r}
@@ -820,6 +829,7 @@ function defaultState(){return {version:1,seeded:true,shop:{name:"YUMARIB PRINTS
    migrate it into IndexedDB. A blank/seeded state never overwrites
    existing data. UI and cloud sync start only after state loads. */
 var lastSaveError="";
+function saveErrorText(e){return e?((e.name?e.name+": ":"")+(e.message||String(e))):"unknown error"}
 function stateForStorage(){var o={};Object.keys(state).forEach(function(k){o[k]=state[k]});if(state.shop&&!state.shop.logoCustom){var sh={};Object.keys(state.shop).forEach(function(k){if(k!=="logo")sh[k]=state.shop[k]});o.shop=sh}return o}
 var IDB_NAME="yumarib-pos-db",IDB_STORE="kv",idbPromise=null;
 function idbOpen(){
@@ -917,12 +927,21 @@ function load(){return loadState()}
    status and the sale stays in memory, queued for cloud. */
 var saveQueueLatest=null,saveQueuePromise=null,saveQueueWaiters=[];
 async function writeStatePayload(payload){
-  try{await idbPutState(payload);lastSaveError="";return true}catch(e){}
+  var idbErr=null;
+  try{
+    await idbPutState(payload);lastSaveError="";
+    /* v52: IndexedDB now holds the state, so remove the legacy
+       localStorage copy (KEY only) to free its quota. Reload loads
+       from IndexedDB first. No other keys are touched. */
+    try{localStorage.removeItem(KEY)}catch(e){}
+    return true;
+  }catch(e){idbErr=e}
   /* IndexedDB unavailable or failed: localStorage fallback only. */
   try{localStorage.setItem(KEY,payload);lastSaveError="";return true}
   catch(e){
-    lastSaveError="Browser storage full, sale kept in memory and queued for cloud. Download full backup (JSON) in Admin > Shop.";
-    try{cloudSetStatus("Local save failed: browser storage full","Download full backup (JSON) in Admin > Shop. Do not clear Chrome data.")}catch(e2){}
+    var detail="IndexedDB: "+saveErrorText(idbErr)+"; localStorage: "+saveErrorText(e);
+    lastSaveError="Local save failed ("+detail+"), sale kept in memory and queued for cloud. Download full backup (JSON) in Admin > Shop.";
+    try{cloudSetStatus("Local save failed: "+detail,"Download full backup (JSON) in Admin > Shop. Do not clear Chrome data.")}catch(e2){}
     return false;
   }
 }
@@ -948,7 +967,7 @@ function persistState(){
   state.updatedAt=Date.now();
   var payload;
   try{payload=JSON.stringify(stateForStorage())}
-  catch(e){lastSaveError="Browser storage full, sale kept in memory and queued for cloud. Download full backup (JSON) in Admin > Shop.";return Promise.resolve(false)}
+  catch(e){lastSaveError="Local save failed ("+saveErrorText(e)+"), sale kept in memory and queued for cloud. Download full backup (JSON) in Admin > Shop.";return Promise.resolve(false)}
   saveQueueLatest=payload;
   if(!saveQueuePromise)runSaveQueue();
   return new Promise(function(resolve){saveQueueWaiters.push(resolve)});
@@ -2021,7 +2040,9 @@ function ensureJobsFromSales(){
   });
   return made;
 }
-$("chargeBtn").onclick=function(){
+var chargeInProgress=false;
+$("chargeBtn").onclick=async function(){
+  if(chargeInProgress)return;
   var calc=calcSale(cart,$("discountedPrice").value);
   if(!cart.length||calc.total<=0)return;
   if(splitBlankAmount()>0){alert("Select payment method for "+fmt(splitBlankAmount())+" before Charge.");var _bs=$("splitPayments").querySelector("select");if(_bs)_bs.focus();return}
@@ -2034,6 +2055,9 @@ $("chargeBtn").onclick=function(){
   var cashReceived=cashPart>0?Number($("cashReceived").value||0):0;
   if(cashPart>0&&cashReceived<cashPart){alert("Cash received is less than the cash part of "+fmt(cashPart)+".");return}
   var paySummary=payments.length?payments.map(function(p){return p.method}).filter(function(v,i,a){return a.indexOf(v)===i}).join(" + "):"Credit";
+  /* v52: guard against double-charge while the local save is awaited. */
+  chargeInProgress=true;$("chargeBtn").disabled=true;
+  try{
   state.receiptSeq=(state.receiptSeq||0)+1;
   /* v46: never issue a receipt number already used by a sale in this state (by id a sale is unique, but by receipt number it must be unique too, or receipt-based matching loses one sale). */
   var _rn="R"+DEVICE_ID+"-"+String(state.receiptSeq).padStart(4,"0");
@@ -2050,10 +2074,16 @@ $("chargeBtn").onclick=function(){
   if(name)upsertCustomer(name,phone);
   /* Sale is saved first (IndexedDB + cloud queue inside save()), so the
      sale is never lost if the print dialog is cancelled or paper runs out. */
-  save();lastSaleId=sale.id;
+  var savePromise=save();lastSaleId=sale.id;
   cart=[];splitPayments=[{method:"",amount:0}];splitTouched=false;delete $("cashReceived").dataset.touched;
   $("discountedPrice").value="";$("custName").value="";$("custPhone").value="";$("cashReceived").value="";
-  $("successText").textContent="Receipt "+sale.receiptNo+" · "+fmt(sale.total)+(sale.balance>0?" · Balance "+fmt(sale.balance)+" on "+sale.customerName:" · Paid in full")+" · Printing receipt automatically…"+(lastSaveError?" "+lastSaveError:"");
+  /* v52: wait for the local (IndexedDB) save before showing success
+     or printing, so lastSaveError is current, not stale. 3s timeout:
+     a slow save never blocks the till; the sale stays in memory and
+     queued for cloud, and the success text says so. */
+  var saved=await Promise.race([savePromise,new Promise(function(r){setTimeout(function(){r("timeout")},3000)})]);
+  var autoPrint=autoPrintEnabled();
+  $("successText").textContent="Receipt "+sale.receiptNo+" · "+fmt(sale.total)+(sale.balance>0?" · Balance "+fmt(sale.balance)+" on "+sale.customerName:" · Paid in full")+(autoPrint?" · Printing receipt automatically…":" · Saved to Dashboard.")+(saved==="timeout"?" Local save still finishing, sale is queued for cloud.":"")+(lastSaveError?" "+lastSaveError:"");
   $("successModal").classList.add("open");
   renderSplitRows();
   /* v49: do NOT renderAll() (dashboard+jobs+products+admin, thousands of
@@ -2065,8 +2095,25 @@ $("chargeBtn").onclick=function(){
      automatically (see the afterprint handler below). The print dialog is
      opened from this Charge click, a short delay only lets the success
      message show first. */
-  autoReturnAfterPrint=sale.id;
-  setTimeout(function(){var s=getSale(sale.id);if(s)printReceipt(s)},80);
+  if(autoPrint){
+    autoReturnAfterPrint=sale.id;
+    setTimeout(function(){var s=getSale(sale.id);if(s)printReceipt(s)},80);
+  }else{
+    /* v52 auto-print OFF (this machine): no window.print(), so nothing
+       blocks Done or the queued cloud sync. Auto-return to Sell after
+       1.2s if Done is not tapped; never close a newer sale's dialog. */
+    autoReturnAfterPrint=null;
+    var _saleId=sale.id;
+    setTimeout(function(){
+      if(lastSaleId===_saleId&&$("successModal").classList.contains("open")){
+        backToSell();try{renderAll()}catch(e){}
+      }
+    },1200);
+  }
+  }finally{
+    chargeInProgress=false;
+    try{refreshCartTotals()}catch(e){}
+  }
 };
 function resetCartScroll(){var p=document.querySelector(".cart-panel");if(p)p.scrollTop=0}
 function backToSell(){
@@ -2640,6 +2687,7 @@ $("addUserBtn").onclick=function(){
   $("userErr").textContent="";state.users.push(touchRecord({id:uid(),username:u,name:n,password:p,role:r}));touchShared();save();$("newUsername").value="";$("newName").value="";$("newPassword").value="";renderUsers();renderLoginUsers();
 };
 function renderShop(){
+  var _ap=$("autoPrintToggle");if(_ap)_ap.checked=autoPrintEnabled();
   $("shopNameInput").value=state.shop.name||"YUMARIB PRINTS";
   if(Number(state.shop.paperWidth)===58)$("paper58").checked=true;else $("paper80").checked=true;
   if(state.shop.logo){$("logoPreview").src=state.shop.logo;$("logoPreview").style.display="block"}else $("logoPreview").style.display="none";
@@ -2648,7 +2696,13 @@ $("logoInput").addEventListener("change",function(){
   var f=$("logoInput").files[0];if(!f)return;
   var reader=new FileReader();reader.onload=function(){state.shop.logo=reader.result;state.shop.logoCustom=true;touchShared();save();renderShop()};reader.readAsDataURL(f);
 });
+var _autoPrintToggle=$("autoPrintToggle");
+if(_autoPrintToggle)_autoPrintToggle.addEventListener("change",function(){
+  setAutoPrintEnabled(_autoPrintToggle.checked);
+  $("shopSaved").textContent=_autoPrintToggle.checked?"Auto-print ON for this machine.":"Auto-print OFF for this machine. Sales will save and sync to Dashboard without printing.";
+});
 $("saveShopBtn").onclick=function(){
+  setAutoPrintEnabled($("autoPrintToggle")?$("autoPrintToggle").checked:true);
   touchShared();
   state.shop.name=$("shopNameInput").value.trim()||"YUMARIB PRINTS";
   state.shop.paperWidth=document.querySelector('input[name="paper"]:checked').value==="58"?58:80;
