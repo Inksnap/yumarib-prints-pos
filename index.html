@@ -569,7 +569,7 @@ label{display:block;font-size:13px;font-weight:700;margin:10px 0 4px}
       <h3 style="margin-top:0">Cloud backup (online database)</h3>
       <p class="muted">This protects your data if Chrome data is cleared. When the cloud is connected, every sale is saved online as well as in this browser. If the internet drops, the POS still works from this browser and syncs when it is back.</p>
       <p><strong>Status: <span id="cloudStatus">Not set up yet</span></strong></p>
-      <p class="muted">POS code version: <strong>v50</strong> — if this still says v49 or lower after reload, close Chrome completely and reopen it, the old cached copy is still running.</p>
+      <p class="muted">POS code version: <strong>v51</strong> — if this still says v50 or lower after reload, close Chrome completely and reopen it, the old cached copy is still running.</p>
       <p class="muted" id="cloudStatusDetail">Cloud config is built into the website, no paste needed on this machine. The box below shows the built-in config; only change it here if the Firebase project ever changes.</p>
       <p><strong>This machine:</strong> <span id="machineId">—</span> <span class="muted" id="machineNameLabel"></span></p>
       <label>Machine name (so staff know which machine this is, e.g. Front Desk)</label>
@@ -806,38 +806,154 @@ function seedProducts(){
   return P.map(function(r,i){return {id:"seed"+(i+1),name:r[0],category:r[1],price:r[2],unit:r[3],stock:null,lowAt:5}});
 }
 function defaultState(){return {version:1,seeded:true,shop:{name:"YUMARIB PRINTS",logo:LOGO_BLACK_CLIPART_SRC,logoCustom:false,paperWidth:80},users:[],products:seedProducts(),sales:[],jobs:[],customers:[],expenses:[],payments:[],closings:[],receiptSeq:0,jobSeq:0,sharedUpdatedAt:0,deletedProductIds:{}}}
-function load(){
-  try{var raw=localStorage.getItem(KEY);if(!raw){state=defaultState();return}
-    state=JSON.parse(raw);
-    if(!state||!Array.isArray(state.products)||!state.products.length){state=defaultState();return}
-    state.shop=state.shop||{name:"YUMARIB PRINTS",logo:"",paperWidth:80};
-    state.users=state.users||[];state.sales=state.sales||[];state.jobs=state.jobs||[];state.customers=state.customers||[];
-    state.expenses=state.expenses||[];state.payments=state.payments||[];state.closings=state.closings||[];
-    state.receiptSeq=state.receiptSeq||0;state.jobSeq=state.jobSeq||0;state.sharedUpdatedAt=state.sharedUpdatedAt||0;state.deletedProductIds=state.deletedProductIds||{};
-    /* v46: if this machine's receipt counter was ever reset, it would reuse numbers already used by its own sales (RJ38T-0635 and RJ38T-0636 were both used twice on 19 Nov). Lift the counter to the highest receipt number this device has already used, so the next sale gets a fresh number. Existing receipts are not changed. */
-    state.sales.forEach(function(s){if(s&&s.deviceId===DEVICE_ID&&s.receiptNo){var m=String(s.receiptNo).match(/(\d+)$/);if(m)state.receiptSeq=Math.max(state.receiptSeq,Number(m[1]))}});
-    /* Old sales have no payments array: build it from payment / paid, so
-       split-payment receipt, Dashboard and reports show them correctly. */
-    state.sales.forEach(function(s){if(!Array.isArray(s.payments)){s.payments=(Number(s.paid)>0&&s.payment&&s.payment!=="Credit")?[{method:s.payment,amount:Number(s.paid)}]:[]}});
-    /* Jobs history: give every old job a job number and a history built from
-       the data already stored (created date, deposit, payments, status), so
-       older jobs can be traced too. New jobs get their history live. */
-    state.jobs.slice().sort(function(a,b){return new Date(a.created)-new Date(b.created)}).forEach(function(j){
-      if(!j.jobNo){state.jobSeq=(state.jobSeq||0)+1;j.jobNo="JOB-"+String(state.jobSeq).padStart(4,"0")}
-      else{var jm=String(j.jobNo).match(/(\d+)$/);var n=jm?Number(jm[1]):0;if(n>state.jobSeq&&n<1000000)state.jobSeq=n}
-      if(!j.createdBy)j.createdBy="";
-      ensureJobHistory(j);
-    });
-    /* Backfill: job orders from sales already in the state appear in Jobs too, so past job sales are not lost. */
-    ensureJobsFromSales();
-    /* Add any new seeded products (e.g. Lanyards, UV Pen/Diary/Flask, Pressing of Borderless)
-       to POS machines that were set up before they existed. Never touch sales/users. */
-    seedProducts().forEach(function(sp){if(!state.deletedProductIds[sp.id]&&!state.products.some(function(x){return x.name===sp.name})){state.products.push(sp)}});
-  }catch(e){try{var _raw=localStorage.getItem(KEY);if(_raw&&!localStorage.getItem(KEY+"-corrupt-backup"))localStorage.setItem(KEY+"-corrupt-backup",_raw)}catch(e2){}state=defaultState()}
-}
+/* ---------- v51: main state in IndexedDB, not localStorage ----------
+   ROOT CAUSE (2026-12-23): state had grown to about 5.05 MB compact
+   (4949 sales about 3.2 MB, 2571 jobs about 2.0 MB), over Chrome's
+   localStorage limit of about 5 MB. New sales stayed in tab memory
+   only and were lost on reload; last recorded sale was 2026-12-18
+   RJ38T-4892. IndexedDB has a much larger quota, so the main state
+   (key yumarib-pos-v1) now lives there. Small keys stay in
+   localStorage as before: theme, device id/name, known devices,
+   Firebase config, chunk count.
+   Startup: IndexedDB first; if it is empty (or only a seeded empty
+   state) and localStorage holds real data, load localStorage and
+   migrate it into IndexedDB. A blank/seeded state never overwrites
+   existing data. UI and cloud sync start only after state loads. */
 var lastSaveError="";
 function stateForStorage(){var o={};Object.keys(state).forEach(function(k){o[k]=state[k]});if(state.shop&&!state.shop.logoCustom){var sh={};Object.keys(state.shop).forEach(function(k){if(k!=="logo")sh[k]=state.shop[k]});o.shop=sh}return o}
-function save(){try{state.updatedAt=Date.now();localStorage.setItem(KEY,JSON.stringify(stateForStorage()));lastSaveError=""}catch(e){/* v49: never block Charge/print with an alert. Sale stays in memory + cloud queue; warning shows in Admin status and success box. */lastSaveError="Browser storage full, sale kept in memory and queued for cloud. Download full backup (JSON) in Admin > Shop.";try{cloudSetStatus("Local save failed: browser storage full","Download full backup (JSON) in Admin > Shop. Do not clear Chrome data.")}catch(e2){}}queueCloudSync()}
+var IDB_NAME="yumarib-pos-db",IDB_STORE="kv",idbPromise=null;
+function idbOpen(){
+  if(idbPromise)return idbPromise;
+  idbPromise=new Promise(function(resolve,reject){
+    try{
+      if(typeof indexedDB==="undefined"||!indexedDB)throw new Error("IndexedDB unavailable");
+      var req=indexedDB.open(IDB_NAME,1);
+      req.onupgradeneeded=function(){var db=req.result;if(!db.objectStoreNames.contains(IDB_STORE))db.createObjectStore(IDB_STORE)};
+      req.onsuccess=function(){resolve(req.result)};
+      req.onerror=function(){reject(req.error||new Error("IndexedDB open failed"))};
+      req.onblocked=function(){reject(new Error("IndexedDB open blocked"))};
+    }catch(e){reject(e)}
+  });
+  idbPromise.catch(function(){idbPromise=null});
+  return idbPromise;
+}
+function idbTx(mode,fn){
+  return idbOpen().then(function(db){
+    return new Promise(function(resolve,reject){
+      var tx=db.transaction(IDB_STORE,mode);
+      var req=fn(tx.objectStore(IDB_STORE));
+      var result;
+      req.onsuccess=function(){result=req.result};
+      req.onerror=function(){reject(req.error||new Error("IndexedDB request failed"))};
+      tx.oncomplete=function(){resolve(result)};
+      tx.onerror=function(){reject(tx.error||new Error("IndexedDB transaction failed"))};
+      tx.onabort=function(){reject(tx.error||new Error("IndexedDB transaction aborted"))};
+    });
+  });
+}
+function idbGetState(){return idbTx("readonly",function(s){return s.get(KEY)}).then(function(v){return (typeof v==="string"&&v)?v:null})}
+function idbPutState(payload){return idbTx("readwrite",function(s){return s.put(payload,KEY)}).then(function(){return true})}
+function parseStoredRaw(raw){if(!raw||typeof raw!=="string")return null;try{return JSON.parse(raw)}catch(e){return null}}
+function storedRawIsUsable(raw){var p=parseStoredRaw(raw);return !!(p&&typeof p==="object"&&!Array.isArray(p)&&(Array.isArray(p.products)||Array.isArray(p.sales)||Array.isArray(p.users)))}
+function storedRawHasData(raw){var p=parseStoredRaw(raw);return !!(p&&((Array.isArray(p.users)&&p.users.length)||(Array.isArray(p.sales)&&p.sales.length)||(Array.isArray(p.jobs)&&p.jobs.length)))}
+function chooseStoredState(idbRaw,localRaw){
+  if(storedRawIsUsable(idbRaw)&&!(!storedRawHasData(idbRaw)&&storedRawHasData(localRaw)))return {source:"indexeddb",raw:idbRaw};
+  if(storedRawIsUsable(localRaw))return {source:"localstorage",raw:localRaw};
+  if(storedRawIsUsable(idbRaw))return {source:"indexeddb",raw:idbRaw};
+  return {source:"none",raw:null};
+}
+function normalizeState(parsed){
+  if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))return null;
+  if(!Array.isArray(parsed.products)&&!Array.isArray(parsed.sales)&&!Array.isArray(parsed.users))return null;
+  state=parsed;
+  state.shop=state.shop||{name:"YUMARIB PRINTS",logo:"",paperWidth:80};
+  state.products=Array.isArray(state.products)?state.products:[];
+  state.users=state.users||[];state.sales=state.sales||[];state.jobs=state.jobs||[];state.customers=state.customers||[];
+  state.expenses=state.expenses||[];state.payments=state.payments||[];state.closings=state.closings||[];
+  state.receiptSeq=state.receiptSeq||0;state.jobSeq=state.jobSeq||0;state.sharedUpdatedAt=state.sharedUpdatedAt||0;state.deletedProductIds=state.deletedProductIds||{};
+  if(!state.products.length)state.products=seedProducts();
+  /* v46: lift this machine's receipt counter to the highest receipt
+     number it has already used, so numbers are never reused. */
+  state.sales.forEach(function(s){if(s&&s.deviceId===DEVICE_ID&&s.receiptNo){var m=String(s.receiptNo).match(/(\d+)$/);if(m)state.receiptSeq=Math.max(state.receiptSeq,Number(m[1]))}});
+  /* Old sales have no payments array: build it from payment / paid. */
+  state.sales.forEach(function(s){if(!Array.isArray(s.payments)){s.payments=(Number(s.paid)>0&&s.payment&&s.payment!=="Credit")?[{method:s.payment,amount:Number(s.paid)}]:[]}});
+  /* Jobs history backfill for old jobs. */
+  state.jobs.slice().sort(function(a,b){return new Date(a.created)-new Date(b.created)}).forEach(function(j){
+    if(!j.jobNo){state.jobSeq=(state.jobSeq||0)+1;j.jobNo="JOB-"+String(state.jobSeq).padStart(4,"0")}
+    else{var jm=String(j.jobNo).match(/(\d+)$/);var n=jm?Number(jm[1]):0;if(n>state.jobSeq&&n<1000000)state.jobSeq=n}
+    if(!j.createdBy)j.createdBy="";
+    ensureJobHistory(j);
+  });
+  ensureJobsFromSales();
+  /* Add any new seeded products to machines set up before they existed. */
+  seedProducts().forEach(function(sp){if(!state.deletedProductIds[sp.id]&&!state.products.some(function(x){return x.name===sp.name})){state.products.push(sp)}});
+  return state;
+}
+async function loadState(){
+  var idbRaw=null,localRaw=null;
+  try{idbRaw=await idbGetState()}catch(e){idbRaw=null}
+  try{localRaw=localStorage.getItem(KEY)}catch(e){localRaw=null}
+  var choice=chooseStoredState(idbRaw,localRaw);
+  if(choice.source==="none"){
+    var corrupt=idbRaw||localRaw;
+    if(corrupt){try{if(!localStorage.getItem(KEY+"-corrupt-backup"))localStorage.setItem(KEY+"-corrupt-backup",corrupt)}catch(e){}}
+    state=defaultState();
+    return state;
+  }
+  if(!normalizeState(parseStoredRaw(choice.raw))){state=defaultState();return state}
+  if(choice.source==="localstorage"){
+    /* Migrate the existing localStorage state into IndexedDB now, so
+       the next reload reads it from IndexedDB. If IndexedDB is
+       unavailable, persistState falls back to localStorage. */
+    await persistState();
+  }
+  return state;
+}
+function load(){return loadState()}
+/* Save queue: in-memory state is authoritative. Writes start at once;
+   while a write is running, newer saves replace the queued payload,
+   so rapid sales coalesce into one latest write and never race.
+   A failure never blocks Charge/print (v49): it warns in Admin
+   status and the sale stays in memory, queued for cloud. */
+var saveQueueLatest=null,saveQueuePromise=null,saveQueueWaiters=[];
+async function writeStatePayload(payload){
+  try{await idbPutState(payload);lastSaveError="";return true}catch(e){}
+  /* IndexedDB unavailable or failed: localStorage fallback only. */
+  try{localStorage.setItem(KEY,payload);lastSaveError="";return true}
+  catch(e){
+    lastSaveError="Browser storage full, sale kept in memory and queued for cloud. Download full backup (JSON) in Admin > Shop.";
+    try{cloudSetStatus("Local save failed: browser storage full","Download full backup (JSON) in Admin > Shop. Do not clear Chrome data.")}catch(e2){}
+    return false;
+  }
+}
+function runSaveQueue(){
+  saveQueuePromise=(async function(){
+    var ok=true;
+    while(saveQueueLatest!==null){
+      var current=saveQueueLatest;saveQueueLatest=null;
+      ok=await writeStatePayload(current);
+    }
+    return ok;
+  })();
+  return saveQueuePromise.then(function(ok){
+    saveQueuePromise=null;
+    if(saveQueueLatest!==null)return runSaveQueue();
+    var waiters=saveQueueWaiters;saveQueueWaiters=[];
+    waiters.forEach(function(r){r(ok)});
+    return ok;
+  });
+}
+function persistState(){
+  if(!state)return Promise.resolve(false);
+  state.updatedAt=Date.now();
+  var payload;
+  try{payload=JSON.stringify(stateForStorage())}
+  catch(e){lastSaveError="Browser storage full, sale kept in memory and queued for cloud. Download full backup (JSON) in Admin > Shop.";return Promise.resolve(false)}
+  saveQueueLatest=payload;
+  if(!saveQueuePromise)runSaveQueue();
+  return new Promise(function(resolve){saveQueueWaiters.push(resolve)});
+}
+function save(){var p=persistState();queueCloudSync();return p}
 
 
 /* ---------- multi-machine merge (pure: no DOM, no cloud) ----------
@@ -970,7 +1086,7 @@ function applySharedDoc(localState,shared){
    not a secret; security is the Firestore rules (signed-in users only,
    pos/{docId}) plus the POS login. No private key is in this file.
    If the built-in config is missing, cloudStatus stays "Not set up yet"
-   and the POS works exactly as before, from localStorage, plus the
+   and the POS works exactly as before, from this browser, plus the
    manual JSON backup below.
    Data model: one Firestore document, pos/yumarib-main, holding the whole
    POS state as a JSON string (sales, products, users, jobs, customers,
@@ -1215,7 +1331,7 @@ async function saveCloudInner(){
         remote.sharedUpdatedAt=Math.max(Number(remote.sharedUpdatedAt||0),Number(state.sharedUpdatedAt||0));
         remote.updatedAt=Date.now();
         state.products=remote.products;state.users=remote.users;state.deletedProductIds=remote.deletedProductIds;state.sharedUpdatedAt=remote.sharedUpdatedAt;
-        try{localStorage.setItem(KEY,JSON.stringify(stateForStorage()))}catch(e){}
+        persistState()
         await fsMod.setDoc(fsMod.doc(cloudDb,"pos",SHARED_DOC),{data:JSON.stringify(remote),updatedAt:Date.now(),shop:state.shop&&state.shop.name?state.shop.name:"YUMARIB PRINTS"});
         rememberDeviceIds(remote.deviceIds);
       }else{
@@ -1294,7 +1410,7 @@ async function syncCloudInner(quiet){
       }
      }catch(devErr){syncErrors.push(deviceIds[i]+": "+(devErr&&devErr.code?devErr.code+" ":"")+(devErr&&devErr.message?devErr.message:devErr))}
     }
-    if(changed){try{localStorage.setItem(KEY,JSON.stringify(stateForStorage()))}catch(e){}}
+    if(changed){persistState()}
     var ok=await saveCloud();
     if(syncErrors.length||missingChunks){cloudSetStatus("Sync incomplete: "+(missingChunks?missingChunks+" chunk(s) missing. ":"")+(syncErrors.length?syncErrors.join("; "):""),"Merged what could be read and uploaded this machine. Tap Sync now to retry. Do not clear Chrome data.");scheduleCloudRetry()}
     else if(ok&&!quiet)cloudSetStatus("Connected to cloud","Synced "+new Date().toLocaleTimeString()+" — "+lastSyncCounts.total+" sale(s) merged from all machines. "+cloudAuthLine());
@@ -1312,15 +1428,17 @@ function downloadBackup(){
 function restoreBackupFile(file){
   if(!file)return;
   var r=new FileReader();
-  r.onload=function(){
+  r.onload=async function(){
     try{
       var data=JSON.parse(r.result);
       if(!data||!Array.isArray(data.products)||!Array.isArray(data.sales))throw new Error("bad file");
       if(!confirm("Restore this backup? It will replace the data in this browser (sales, products, users, jobs, customers, expenses)."))return;
-      state=data;state.updatedAt=Date.now();save();queueCloudSync();
+      if(!normalizeState(data))throw new Error("bad file");
+      state.updatedAt=Date.now();
+      var savedOk=await save();
       currentUser=null;cart=[];
       if(state.users.length)showLogin();else showSetup();
-      alert("Backup restored. Sign in again.");
+      alert(savedOk?"Backup restored. Sign in again.":"Backup restored in memory, but local save failed. Download full backup (JSON) in Admin > Shop and do not clear Chrome data.");
     }catch(e){alert("That file is not a Yumarib backup.")}
   };
   r.readAsText(file);
@@ -1930,7 +2048,7 @@ $("chargeBtn").onclick=function(){
   createJobsFromSale(sale);
   cart.forEach(function(it){if(it.productId){var p=state.products.filter(function(x){return x.id===it.productId})[0];if(p&&p.stock!==null&&p.stock!==undefined)p.stock=Math.max(0,p.stock-it.qty)}});
   if(name)upsertCustomer(name,phone);
-  /* Sale is saved first (localStorage + cloud queue inside save()), so the
+  /* Sale is saved first (IndexedDB + cloud queue inside save()), so the
      sale is never lost if the print dialog is cancelled or paper runs out. */
   save();lastSaleId=sale.id;
   cart=[];splitPayments=[{method:"",amount:0}];splitTouched=false;delete $("cashReceived").dataset.touched;
@@ -2606,10 +2724,21 @@ updateLogos(document.documentElement.getAttribute("data-theme")||"dark");
 
 /* ---------- init ---------- */
 function renderAll(){renderSell();renderDashboard();renderJobs();renderOwing();renderProducts();renderAdmin()}
-load();
-if(!state.users.length)showSetup();else showLogin();
-initCloud();
-syncPaidDefaults();
+/* v51: state loads asynchronously from IndexedDB (migrating the old
+   localStorage state on first run). Setup/login/app stay hidden and
+   cloud sync does not start until the real state is loaded, so a
+   blank or seeded state can never overwrite existing data. */
+loadState().then(function(){
+  if(!state.users.length)showSetup();else showLogin();
+  initCloud();
+  syncPaidDefaults();
+}).catch(function(e){
+  if(!state)state=defaultState();
+  if(!state.users.length)showSetup();else showLogin();
+  try{cloudSetStatus("Local storage load failed: "+(e&&e.message?e.message:e),"Download full backup (JSON) in Admin > Shop if counts look wrong. Do not clear Chrome data.")}catch(e2){}
+  initCloud();
+  syncPaidDefaults();
+});
 </script>
 </body>
 </html>
