@@ -1,5 +1,6 @@
-/* Yumarib Prints POS service worker: cache the app shell so it opens fast and can be installed. */
-var CACHE = "yumarib-pos-v53";
+/* Yumarib Prints POS service worker v54: cache-first static shell,
+   network-first page so updates arrive, cache fallback offline. */
+var CACHE = "yumarib-pos-v54";
 var FILES = ["./", "./index.html", "./manifest.json", "./icon.svg"];
 self.addEventListener("install", function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(FILES); }).catch(function () {}));
@@ -13,11 +14,23 @@ self.addEventListener("activate", function (e) {
 });
 self.addEventListener("fetch", function (e) {
   if (e.request.method !== "GET") return;
-  e.respondWith(
-    fetch(e.request).then(function (r) {
+  var url = new URL(e.request.url);
+  var isPage = e.request.mode === "navigate" || url.pathname.endsWith("/") || url.pathname.endsWith("/index.html");
+  if (isPage) {
+    e.respondWith(fetch(e.request).then(function (r) {
+      var copy = r.clone();
+      caches.open(CACHE).then(function (c) { c.put("./index.html", copy); }).catch(function () {});
+      return r;
+    }).catch(function () { return caches.match("./index.html"); }));
+    return;
+  }
+  /* Static assets and fonts: cache-first, refresh in background. */
+  e.respondWith(caches.match(e.request).then(function (cached) {
+    var network = fetch(e.request).then(function (r) {
       var copy = r.clone();
       caches.open(CACHE).then(function (c) { c.put(e.request, copy); }).catch(function () {});
       return r;
-    }).catch(function () { return caches.match(e.request); })
-  );
+    }).catch(function () { return cached; });
+    return cached || network;
+  }));
 });
