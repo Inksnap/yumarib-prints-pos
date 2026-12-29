@@ -1,6 +1,6 @@
-/* Yumarib Prints POS service worker v54: cache-first static shell,
+/* Yumarib Prints POS service worker v55: cache-first static shell,
    network-first page so updates arrive, cache fallback offline. */
-var CACHE = "yumarib-pos-v54";
+var CACHE = "yumarib-pos-v55";
 var FILES = ["./", "./index.html", "./manifest.json", "./icon.svg"];
 self.addEventListener("install", function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(FILES); }).catch(function () {}));
