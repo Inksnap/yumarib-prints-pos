@@ -189,6 +189,7 @@ label{display:block;font-size:13px;font-weight:700;margin:10px 0 4px}
 </style>
 </head>
 <body>
+<div id="syncAlert" role="alert" style="display:none;position:sticky;top:0;z-index:9999;background:#b00020;color:#fff;padding:12px 16px;font-weight:700"></div>
 <div id="printArea" aria-hidden="true"></div>
 
 <div id="setupScreen" class="auth-wrap" style="display:none">
@@ -571,7 +572,7 @@ label{display:block;font-size:13px;font-weight:700;margin:10px 0 4px}
       <h3 style="margin-top:0">Cloud backup (online database)</h3>
       <p class="muted">This protects your data if Chrome data is cleared. When the cloud is connected, every sale is saved online as well as in this browser. If the internet drops, the POS still works from this browser and syncs when it is back.</p>
       <p><strong>Status: <span id="cloudStatus">Not set up yet</span></strong></p>
-      <p class="muted">POS code version: <strong>v52</strong> — if this still says v51 or lower after reload, close Chrome completely and reopen it, the old cached copy is still running.</p>
+      <p class="muted">POS code version: <strong>v53</strong> — if this still says v52 or lower after reload, close Chrome completely and reopen it, the old cached copy is still running.</p>
       <p class="muted" id="cloudStatusDetail">Cloud config is built into the website, no paste needed on this machine. The box below shows the built-in config; only change it here if the Firebase project ever changes.</p>
       <p><strong>This machine:</strong> <span id="machineId">—</span> <span class="muted" id="machineNameLabel"></span></p>
       <label>Machine name (so staff know which machine this is, e.g. Front Desk)</label>
@@ -587,9 +588,13 @@ label{display:block;font-size:13px;font-weight:700;margin:10px 0 4px}
         <button class="btn-ghost btn" id="syncNowBtn">Sync now</button>
         <button class="btn-ghost btn" id="exportBackupBtn">Download full backup (JSON)</button>
         <button class="btn-ghost btn" id="importBackupBtn">Restore from backup file</button>
+        <button class="btn-ghost btn" id="mergeBackupBtn">Recovery: merge backup file(s)</button>
+        <input type="file" id="mergeBackupFile" accept=".json,application/json" multiple style="display:none">
+        <button class="btn-ghost btn" id="preMergeBackupBtn">Download pre-merge backup</button>
         <input type="file" id="importBackupFile" accept=".json,application/json" style="display:none">
       </div>
       <p id="cloudSaved" class="ok"></p>
+      <p class="muted"><strong>Device registry cleanup:</strong> use one main shop machine. Other phones/browsers/profiles create new POS codes and scattered uploads. Do not delete cloud device docs during recovery. First download a full backup from every device used since 23 Dec, merge them here with Recovery, verify counts/debts, then retire extra profiles and keep only approved machines in daily use.</p>
       <details><summary>How to set up the cloud (Firebase, free)</summary>
       <ol>
         <li>Go to console.firebase.google.com, sign in with info.inksnap@gmail.com, Create project, name it yumarib-prints-pos. You can skip Google Analytics.</li>
@@ -677,7 +682,20 @@ function autoPrintEnabled(){try{return localStorage.getItem(AUTO_PRINT_KEY)!=="0
 function setAutoPrintEnabled(on){try{localStorage.setItem(AUTO_PRINT_KEY,on?"1":"0")}catch(e){}}
 /* Stamp a record with the machine that last changed it, so the merge can
    tell a new version from an old one. deviceId is who created it. */
-function touchRecord(r){if(!r)return r;r._syncAt=Date.now();r._modifiedBy=DEVICE_ID;if(!r.deviceId)r.deviceId=DEVICE_ID;return r}
+var APP_VERSION=53;
+var lastSyncOkAt=0;try{lastSyncOkAt=Number(localStorage.getItem("yumarib-last-sync-ok")||0)||0}catch(e){}
+function syncAlert(msg){var el=document.getElementById("syncAlert");if(!el)return;if(msg){el.textContent="⚠ "+msg+" Last successful cloud sync: "+(lastSyncOkAt?new Date(lastSyncOkAt).toLocaleString():"never on this machine")+". Do not clear Chrome. Download full backup in Admin > Shop.";el.style.display="block"}else el.style.display="none"}
+function markSyncOk(){lastSyncOkAt=Date.now();try{localStorage.setItem("yumarib-last-sync-ok",String(lastSyncOkAt))}catch(e){}syncAlert("")}
+function touchRecord(r){if(!r)return r;r._syncAt=Date.now();r._rev=(Number(r._rev||0)+1);r._modifiedBy=DEVICE_ID;if(!r.deviceId)r.deviceId=DEVICE_ID;return r}
+/* v53 old-tab block: a newer POS version in another tab blocks saves/charges in this old tab. */
+var versionBlocked=false;
+try{
+  var seenVer=Number(localStorage.getItem("yumarib-pos-version")||0)||0;
+  if(seenVer>APP_VERSION){versionBlocked=true;setTimeout(function(){syncAlert("Old POS tab blocked. Reload this tab to v"+seenVer+" before selling.")},0)}
+  else localStorage.setItem("yumarib-pos-version",String(APP_VERSION));
+  window.addEventListener("storage",function(e){if(e.key==="yumarib-pos-version"&&Number(e.newValue||0)>APP_VERSION){versionBlocked=true;syncAlert("Old POS tab blocked. Reload this tab before selling.")}});
+  if("BroadcastChannel" in window){var bc=new BroadcastChannel("yumarib-pos-version");bc.onmessage=function(e){if(e.data&&Number(e.data.version)>APP_VERSION){versionBlocked=true;syncAlert("Old POS tab blocked. Reload this tab before selling.")}};bc.postMessage({version:APP_VERSION})}
+}catch(e){}
 function touchShared(){if(state)state.sharedUpdatedAt=Date.now()}
 function ownRecords(list){return (list||[]).filter(function(r){return r&&(!r.deviceId||r.deviceId===DEVICE_ID||r._modifiedBy===DEVICE_ID)})}
 var state=null, currentUser=null, cart=[], currentCat="All", lastSaleId=null, selectedLoginUser=null, autoReturnAfterPrint=null;
@@ -814,7 +832,7 @@ function seedProducts(){
   ];
   return P.map(function(r,i){return {id:"seed"+(i+1),name:r[0],category:r[1],price:r[2],unit:r[3],stock:null,lowAt:5}});
 }
-function defaultState(){return {version:1,seeded:true,shop:{name:"YUMARIB PRINTS",logo:LOGO_BLACK_CLIPART_SRC,logoCustom:false,paperWidth:80},users:[],products:seedProducts(),sales:[],jobs:[],customers:[],expenses:[],payments:[],closings:[],receiptSeq:0,jobSeq:0,sharedUpdatedAt:0,deletedProductIds:{}}}
+function defaultState(){return {version:1,seeded:true,shop:{name:"YUMARIB PRINTS",logo:LOGO_BLACK_CLIPART_SRC,logoCustom:false,paperWidth:80},users:[],products:seedProducts(),sales:[],jobs:[],customers:[],expenses:[],payments:[],closings:[],receiptSeq:0,jobSeq:0,sharedUpdatedAt:0,deletedProductIds:{},deletedRecordIds:{sales:{},jobs:{},payments:{}}}}
 /* ---------- v51: main state in IndexedDB, not localStorage ----------
    ROOT CAUSE (2026-12-23): state had grown to about 5.05 MB compact
    (4949 sales about 3.2 MB, 2571 jobs about 2.0 MB), over Chrome's
@@ -880,7 +898,7 @@ function normalizeState(parsed){
   state.products=Array.isArray(state.products)?state.products:[];
   state.users=state.users||[];state.sales=state.sales||[];state.jobs=state.jobs||[];state.customers=state.customers||[];
   state.expenses=state.expenses||[];state.payments=state.payments||[];state.closings=state.closings||[];
-  state.receiptSeq=state.receiptSeq||0;state.jobSeq=state.jobSeq||0;state.sharedUpdatedAt=state.sharedUpdatedAt||0;state.deletedProductIds=state.deletedProductIds||{};
+  state.receiptSeq=state.receiptSeq||0;state.jobSeq=state.jobSeq||0;state.sharedUpdatedAt=state.sharedUpdatedAt||0;state.deletedProductIds=state.deletedProductIds||{};state.deletedRecordIds=state.deletedRecordIds||{sales:{},jobs:{},payments:{}};["sales","jobs","payments"].forEach(function(k){state.deletedRecordIds[k]=state.deletedRecordIds[k]||{}});
   if(!state.products.length)state.products=seedProducts();
   /* v46: lift this machine's receipt counter to the highest receipt
      number it has already used, so numbers are never reused. */
@@ -894,7 +912,7 @@ function normalizeState(parsed){
     if(!j.createdBy)j.createdBy="";
     ensureJobHistory(j);
   });
-  ensureJobsFromSales();
+  ensureJobsFromSales();dedupeSaleJobs(state);applyTombstones(state);
   /* Add any new seeded products to machines set up before they existed. */
   seedProducts().forEach(function(sp){if(!state.deletedProductIds[sp.id]&&!state.products.some(function(x){return x.name===sp.name})){state.products.push(sp)}});
   return state;
@@ -972,7 +990,7 @@ function persistState(){
   if(!saveQueuePromise)runSaveQueue();
   return new Promise(function(resolve){saveQueueWaiters.push(resolve)});
 }
-function save(){var p=persistState();queueCloudSync();return p}
+function save(){if(versionBlocked){syncAlert("Old POS tab blocked. Reload before selling.");return Promise.resolve(false)}var p=persistState();p.then(function(ok){if(!ok)syncAlert("Local save failed. Sale is only in this tab memory.")});queueCloudSync();return p}
 
 
 /* ---------- multi-machine merge (pure: no DOM, no cloud) ----------
@@ -990,48 +1008,102 @@ function save(){var p=persistState();queueCloudSync();return p}
    - Expenses / payments / customers: union by id. Closings: by date,
      the later saved one wins. */
 function mergePaymentParts(a,b){var m={};(a||[]).concat(b||[]).forEach(function(p){if(!p)return;var k=p.method||"Cash";m[k]=Math.max(m[k]||0,Number(p.amount||0))});return Object.keys(m).filter(function(k){return m[k]>0}).map(function(k){return {method:k,amount:m[k]}})}
-function mergeSale(a,b){
-  var out={};Object.keys(a).forEach(function(k){out[k]=a[k]});Object.keys(b).forEach(function(k){if(out[k]==null||out[k]==="")out[k]=b[k]});
+function recordNewer(a,b){var ar=Number(a&&a._rev||0),br=Number(b&&b._rev||0);if(ar!==br)return br>ar?b:a;return Number(b&&b._syncAt||0)>Number(a&&a._syncAt||0)?b:a}
+function ledgerParts(payments,field,id){var m={},found=false;(payments||[]).forEach(function(p){if(p&&p.debt&&p[field]===id){found=true;var k=p.method||"Cash";m[k]=(m[k]||0)+Number(p.amount||0)}});return {found:found,parts:Object.keys(m).filter(function(k){return m[k]>0}).map(function(k){return {method:k,amount:m[k]}})}}
+function addParts(a,b){var m={};(a||[]).concat(b||[]).forEach(function(p){if(p)m[p.method||"Cash"]=(m[p.method||"Cash"]||0)+Number(p.amount||0)});return Object.keys(m).filter(function(k){return m[k]>0}).map(function(k){return {method:k,amount:m[k]}})}
+function mergeSale(a,b,allPayments){
+  var newer=recordNewer(a,b),older=newer===a?b:a,out={};
+  Object.keys(older).forEach(function(k){out[k]=older[k]});Object.keys(newer).forEach(function(k){out[k]=newer[k]});
   out.voided=!!(a.voided||b.voided);
-  var parts=mergePaymentParts(paymentParts(a),paymentParts(b));
-  out.payments=parts;
-  out.paid=parts.length?parts.reduce(function(x,p){return x+Number(p.amount||0)},0):Math.max(Number(a.paid||0),Number(b.paid||0));
-  out.total=Math.max(Number(a.total||0),Number(b.total||0));
-  out.balance=Math.max(0,out.total-out.paid);
-  out.payment=out.paid<=0?"Credit":parts.map(function(p){return p.method}).filter(function(v,i,arr){return arr.indexOf(v)===i}).join(" + ");
-  out._syncAt=Math.max(Number(a._syncAt||0),Number(b._syncAt||0));
+  var led=ledgerParts(allPayments,"saleId",out.id);
+  if(led.found){
+    var initial=newer._initialPayments||older._initialPayments;
+    if(!initial){
+      /* Legacy: initial paid is the smaller paid amount that cannot be explained by ledger, capped at total-ledger. */
+      var ledSum=led.parts.reduce(function(x,p){return x+p.amount},0);
+      var initAmt=Math.max(0,Math.min(Number(older.paid||0),Number(newer.total||0)-ledSum));
+      var initMethod=(older.payment&&older.payment!=="Credit")?String(older.payment).split(" + ")[0]:"Cash";
+      initial=initAmt>0?[{method:initMethod,amount:initAmt}]:[];
+    }
+    out._initialPayments=initial;out.payments=addParts(initial,led.parts);
+  }else out.payments=mergePaymentParts(paymentParts(a),paymentParts(b));
+  out.paid=out.payments.length?out.payments.reduce(function(x,p){return x+Number(p.amount||0)},0):Math.max(Number(a.paid||0),Number(b.paid||0));
+  out.paid=Math.min(out.paid,Number(out.total||out.paid));
+  out.balance=Math.max(0,Number(out.total||0)-out.paid);
+  out.payment=out.paid<=0?"Credit":out.payments.map(function(p){return p.method}).filter(function(v,i,arr){return arr.indexOf(v)===i}).join(" + ");
+  out._syncAt=Math.max(Number(a._syncAt||0),Number(b._syncAt||0));out._rev=Math.max(Number(a._rev||0),Number(b._rev||0));
   return out;
 }
-function mergeJob(a,b){
+function mergeJob(a,b,allPayments){
   var rank={Pending:0,"In Production":1,Ready:2,Collected:3};
-  var out={};Object.keys(a).forEach(function(k){out[k]=a[k]});Object.keys(b).forEach(function(k){if(out[k]==null||out[k]==="")out[k]=b[k]});
-  out.paid=Math.max(Number(a.paid||0),Number(b.paid||0));
-  out.total=Math.max(Number(a.total||0),Number(b.total||0));
+  var newer=recordNewer(a,b),older=newer===a?b:a,out={};
+  Object.keys(older).forEach(function(k){out[k]=older[k]});Object.keys(newer).forEach(function(k){out[k]=newer[k]});
+  var led=ledgerParts(allPayments,"jobId",out.id);
+  if(led.found&&out.source!=="sale"){var ledSum=led.parts.reduce(function(x,p){return x+p.amount},0);out.paid=Math.min(Number(out.total||0),Math.max(Number(newer.deposit||0),0)+ledSum)}
+  else out.paid=Math.max(Number(a.paid||0),Number(b.paid||0));
   out.deposit=Math.max(Number(a.deposit||0),Number(b.deposit||0));
-  out.balance=Math.max(0,out.total-out.paid);
+  out.balance=Math.max(0,Number(out.total||0)-out.paid);
   out.status=(rank[b.status||"Pending"]||0)>(rank[a.status||"Pending"]||0)?b.status:a.status;
   var seen={},hist=[];(a.history||[]).concat(b.history||[]).forEach(function(h){var k=(h.at||"")+"|"+(h.action||"")+"|"+(h.detail||"");if(!seen[k]){seen[k]=1;hist.push(h)}});
   out.history=hist.sort(function(x,y){return new Date(x.at||0)-new Date(y.at||0)});
-  out._syncAt=Math.max(Number(a._syncAt||0),Number(b._syncAt||0));
+  out._syncAt=Math.max(Number(a._syncAt||0),Number(b._syncAt||0));out._rev=Math.max(Number(a._rev||0),Number(b._rev||0));
   return out;
 }
 function mergeList(local,remote,keyFn,mergeOne){
   var map={},order=[];
-  (local||[]).forEach(function(r){if(!r)return;var k=keyFn(r);if(k==null)return;if(!map[k]){map[k]=r;order.push(k)}});
+  (local||[]).forEach(function(r){if(!r)return;var k=keyFn(r);if(k==null)return;if(!map[k]){map[k]=r;order.push(k)}else if(mergeOne)map[k]=mergeOne(map[k],r)});
   (remote||[]).forEach(function(r){if(!r)return;var k=keyFn(r);if(k==null)return;
     if(map[k]){map[k]=mergeOne?mergeOne(map[k],r):map[k]}
     else{map[k]=r;order.push(k)}});
   return order.map(function(k){return map[k]});
 }
+function mergeTombstones(localState,doc){
+  localState.deletedRecordIds=localState.deletedRecordIds||{sales:{},jobs:{},payments:{}};
+  var remote=(doc&&doc.deletedRecordIds)||{};
+  ["sales","jobs","payments"].forEach(function(k){localState.deletedRecordIds[k]=mergeDeletedIds(localState.deletedRecordIds[k]||{},remote[k]||{})});
+}
+function applyTombstones(localState){
+  var t=localState.deletedRecordIds||{};
+  ["sales","jobs","payments"].forEach(function(k){var del=t[k]||{};localState[k]=(localState[k]||[]).filter(function(r){return !del[r.id]})});
+}
+function dedupeSaleJobs(localState){
+  var groups={},keep=[],removed=0;
+  localState.deletedRecordIds=localState.deletedRecordIds||{sales:{},jobs:{},payments:{}};
+  (localState.jobs||[]).forEach(function(j){
+    if(!j||j.saleId==null||j.saleItemIndex==null){keep.push(j);return}
+    var k=j.saleId+"|"+j.saleItemIndex;
+    if(!groups[k]){groups[k]=j;keep.push(j);return}
+    var cur=groups[k];
+    var det="job-sale-"+j.saleId+"-"+j.saleItemIndex;
+    var winner=cur,loser=j;
+    if(j.id===det&&cur.id!==det){winner=j;loser=cur}
+    else if(cur.id!==det&&(Number(j.paid||0)>Number(cur.paid||0)||Number(j._syncAt||0)>Number(cur._syncAt||0))){winner=j;loser=cur}
+    winner=mergeJob(winner,loser,localState.payments||[]);
+    /* Preserve deterministic id going forward when either copy had it; otherwise keep winner id to avoid breaking payment refs. */
+    if(cur.id===det||j.id===det)winner.id=det;
+    groups[k]=winner;
+    var idx=keep.indexOf(cur);if(idx>=0)keep[idx]=winner;else keep.push(winner);
+    if(loser.id!==winner.id){localState.deletedRecordIds.jobs[loser.id]=Date.now();removed++}
+  });
+  localState.jobs=keep;
+  return removed;
+}
 function mergeCloudRecords(localState,doc){
   if(!doc)return 0;
   var before=(localState.sales||[]).length+(localState.jobs||[]).length;
-  localState.sales=mergeList(localState.sales,doc.sales,function(r){return r.id},mergeSale);
-  localState.jobs=mergeList(localState.jobs,doc.jobs,function(r){return r.id},mergeJob);
-  localState.payments=mergeList(localState.payments,doc.payments,function(r){return r.id},null);
-  localState.expenses=mergeList(localState.expenses,doc.expenses,function(r){return r.id},null);
+  mergeTombstones(localState,doc);
+  localState.payments=mergeList(localState.payments,doc.payments,function(r){return r.id},function(a,b){return recordNewer(a,b)});
+  var allPay=localState.payments;
+  localState.sales=mergeList(localState.sales,doc.sales,function(r){return r.id},function(a,b){return mergeSale(a,b,allPay)});
+  localState.jobs=mergeList(localState.jobs,doc.jobs,function(r){return r.id},function(a,b){return mergeJob(a,b,allPay)});
+  localState.expenses=mergeList(localState.expenses,doc.expenses,function(r){return r.id},function(a,b){return recordNewer(a,b)});
   localState.customers=mergeList(localState.customers,doc.customers,function(r){return r.id},function(a,b){var o={};Object.keys(a).forEach(function(k){o[k]=a[k]});if(b.phone)o.phone=b.phone;if(b._syncAt&&Number(b._syncAt)>Number(a._syncAt||0)){o.phone=b.phone||a.phone}o._syncAt=Math.max(Number(a._syncAt||0),Number(b._syncAt||0));return o});
   localState.closings=mergeList(localState.closings,doc.closings,function(r){return r.date},function(a,b){return (new Date(b.savedAt||0)>new Date(a.savedAt||0))?b:a});
+  /* Recompute every sale/job from payment ledger, so a debt clearing
+     arriving alone from another device clears the existing sale here. */
+  localState.sales=(localState.sales||[]).map(function(x){return mergeSale(x,x,allPay)});
+  localState.jobs=(localState.jobs||[]).map(function(x){return mergeJob(x,x,allPay)});
+  dedupeSaleJobs(localState);applyTombstones(localState);
   return ((localState.sales||[]).length+(localState.jobs||[]).length)-before;
 }
 /* ---------- products / users merge (fix for new products vanishing) ----------
@@ -1165,7 +1237,7 @@ var lastSyncCounts={mine:0,other:0,total:0};
 function isValidFirebaseConfig(c){return !!(c&&c.apiKey&&c.apiKey.indexOf("AIza")==0&&c.apiKey.length>=20&&c.apiKey.indexOf("redacted")==-1&&c.apiKey.indexOf("\u2026")==-1&&c.projectId&&c.appId)}
 function maskedApiKey(k){return (typeof k==="string"&&k.length>10)?(k.slice(0,6)+"\u2026"+k.slice(-4)):("not set")}
 function getFirebaseConfig(){try{var raw=localStorage.getItem(FIREBASE_CONFIG_KEY);if(raw){var c=JSON.parse(raw);if(isValidFirebaseConfig(c))return c;/* A stored override holding a masked key or any invalid key must never be used: drop it and fall back to the built-in config. */try{localStorage.removeItem(FIREBASE_CONFIG_KEY)}catch(e2){}}}catch(e){}return isValidFirebaseConfig(DEFAULT_FIREBASE_CONFIG)?DEFAULT_FIREBASE_CONFIG:null}
-function cloudSetStatus(s,d){cloudStatusText=s;var el=$("cloudStatus");if(el)el.textContent=s;var el2=$("cloudStatusDetail");if(el2&&d)el2.textContent=d;try{renderMachineInfo()}catch(e){}}
+function cloudSetStatus(s,d){cloudStatusText=s;if(/failed|blocked|incomplete|too large|error/i.test(s))syncAlert(s);var el=$("cloudStatus");if(el)el.textContent=s;var el2=$("cloudStatusDetail");if(el2&&d)el2.textContent=d;try{renderMachineInfo()}catch(e){}}
 var cloudStatusText="Not set up yet";
 function renderMachineInfo(){
   var el=$("machineId");if(el)el.textContent="POS-"+DEVICE_ID+(getDeviceName()?" ("+getDeviceName()+")":"");
@@ -1233,7 +1305,7 @@ function ownDevicePayload(){
   ["sales","jobs","payments","expenses","closings","customers"].forEach(function(k){(state[k]||[]).forEach(function(r){if(r&&!r.deviceId){r.deviceId=DEVICE_ID;if(!r._modifiedBy)r._modifiedBy=DEVICE_ID}})});
   return {kind:"device",deviceId:DEVICE_ID,deviceName:getDeviceName(),updatedAt:Date.now(),
     sales:ownRecords(state.sales),jobs:ownRecords(state.jobs),payments:ownRecords(state.payments),
-    expenses:ownRecords(state.expenses),closings:ownRecords(state.closings),customers:ownRecords(state.customers)};
+    expenses:ownRecords(state.expenses),closings:ownRecords(state.closings),customers:ownRecords(state.customers),deletedRecordIds:state.deletedRecordIds||{sales:{},jobs:{},payments:{}}};
 }
 function sharedPayload(){var sh={};if(state.shop)Object.keys(state.shop).forEach(function(k){if(k!=="logo"||state.shop.logoCustom)sh[k]=state.shop[k]});return {kind:"shared",sharedUpdatedAt:state.sharedUpdatedAt||0,updatedAt:Date.now(),deviceIds:knownDeviceIds(),products:state.products,users:state.users,shop:sh,deletedProductIds:state.deletedProductIds||{}}}
 /* ---------- Chunked cloud sync (v47, 2026-11-25) ----------
@@ -1257,7 +1329,7 @@ function splitDevicePayload(dev){
   var chunks=[];
   var cur=null,curSize=0;
   function newChunk(){
-    cur={kind:"device",deviceId:dev.deviceId,deviceName:dev.deviceName,updatedAt:dev.updatedAt,chunkIndex:chunks.length,chunkCount:0,sales:[],jobs:[],payments:[],expenses:[],closings:[],customers:[]};
+    cur={kind:"device",deviceId:dev.deviceId,deviceName:dev.deviceName,updatedAt:dev.updatedAt,chunkIndex:chunks.length,chunkCount:0,sales:[],jobs:[],payments:[],expenses:[],closings:[],customers:[],deletedRecordIds:chunks.length===0?(dev.deletedRecordIds||{}):{}};
     chunks.push(cur);curSize=byteLen(JSON.stringify(cur));return cur;
   }
   newChunk();
@@ -1294,7 +1366,7 @@ async function saveCloudInner(){
       if(_existSnap.exists()){
         var _exist=parseCloudPayload(_existSnap.data());
         if(_exist&&(_exist.kind==="device"||_exist.sales)){
-          var _cloudSales=(_exist.sales||[]).length,_cloudRecords=0;
+          var _cloudSales=Number((_exist.counts&&_exist.counts.sales)||(_exist.sales||[]).length),_cloudRecords=0;
           ["sales","jobs","payments","expenses","closings","customers"].forEach(function(k){_cloudRecords+=(_exist[k]||[]).length});
           var _cc=Number(_exist.chunkCount||1);
           for(var _ci=1;_ci<_cc&&_ci<30;_ci++){
@@ -1314,19 +1386,28 @@ async function saveCloudInner(){
       if(!(dev.sales||[]).length){updateSyncCounts();cloudSetStatus("Sync blocked to protect cloud data: could not verify cloud POS-"+DEVICE_ID+" and this browser has 0 own sales. "+((_guardErr&&_guardErr.code)?_guardErr.code+" — ":"")+((_guardErr&&_guardErr.message)?_guardErr.message:_guardErr),"Download full backup (JSON) first. Do not clear Chrome data. Tap Sync now and screenshot Status and counts.");return false}
     }
     var chunks=splitDevicePayload(dev);
-    var prevCount=0;try{prevCount=Number(localStorage.getItem("yumarib-chunk-count-"+DEVICE_ID)||0)||0}catch(e){}
+    /* v53 atomic generation + incremental chunks: write changed chunks to
+       generation docs first, reuse unchanged chunk docs by hash, then switch
+       the main device doc manifest last. Readers therefore see either the
+       whole old generation or whole new generation, never a mixed wave. */
+    var generation=Date.now().toString(36)+"-"+DEVICE_ID;
+    var hashKey="yumarib-chunk-hashes-"+DEVICE_ID,prevHashes={};
+    try{prevHashes=JSON.parse(localStorage.getItem(hashKey)||"{}")}catch(e){}
+    function chunkHash(str){var h=5381;for(var i=0;i<str.length;i++)h=((h<<5)+h+str.charCodeAt(i))>>>0;return h.toString(36)+"-"+str.length}
+    var chunkDocs=[],newHashes={},uploaded=0,reused=0;
     for(var ci=0;ci<chunks.length;ci++){
+      chunks[ci].generation=generation;
       var chunkJson=JSON.stringify(chunks[ci]);
       if(byteLen(chunkJson)>900000){cloudSetStatus("Connected to cloud — this machine's data is too large to sync (over ~900 KB)","Use Download full backup (JSON) and clear old sales if needed.");return false}
-      var docId=ci===0?DEVICE_DOC:DEVICE_DOC+"-c"+(ci+1);
-      await fsMod.setDoc(fsMod.doc(cloudDb,"pos",docId),{data:chunkJson,updatedAt:Date.now(),deviceId:DEVICE_ID,shop:state.shop&&state.shop.name?state.shop.name:"YUMARIB PRINTS"});
+      var h=chunkHash(chunkJson),prev=prevHashes[ci];
+      if(prev&&prev.hash===h&&prev.docId){chunkDocs.push(prev.docId);newHashes[ci]=prev;reused++;continue}
+      var genDocId=DEVICE_DOC+"-g"+generation+"-c"+(ci+1);
+      await fsMod.setDoc(fsMod.doc(cloudDb,"pos",genDocId),{data:chunkJson,updatedAt:Date.now(),deviceId:DEVICE_ID,generation:generation,shop:state.shop&&state.shop.name?state.shop.name:"YUMARIB PRINTS"});
+      chunkDocs.push(genDocId);newHashes[ci]={hash:h,docId:genDocId};uploaded++;
     }
-    if(prevCount>chunks.length&&fsMod.deleteDoc){
-      for(var di=chunks.length;di<prevCount;di++){
-        try{await fsMod.deleteDoc(fsMod.doc(cloudDb,"pos",DEVICE_DOC+"-c"+(di+1)))}catch(e){}
-      }
-    }
-    try{localStorage.setItem("yumarib-chunk-count-"+DEVICE_ID,String(chunks.length))}catch(e){}
+    var manifest={kind:"device-manifest",deviceId:DEVICE_ID,deviceName:getDeviceName(),updatedAt:Date.now(),generation:generation,chunkCount:chunks.length,chunkDocs:chunkDocs,sales:[],jobs:[],payments:[],expenses:[],closings:[],customers:[],deletedRecordIds:dev.deletedRecordIds||{},counts:{sales:(dev.sales||[]).length,jobs:(dev.jobs||[]).length,payments:(dev.payments||[]).length}};
+    await fsMod.setDoc(fsMod.doc(cloudDb,"pos",DEVICE_DOC),{data:JSON.stringify(manifest),updatedAt:Date.now(),deviceId:DEVICE_ID,generation:generation,shop:state.shop&&state.shop.name?state.shop.name:"YUMARIB PRINTS"});
+    try{localStorage.setItem(hashKey,JSON.stringify(newHashes));localStorage.setItem("yumarib-chunk-count-"+DEVICE_ID,String(chunks.length))}catch(e){}
     /* Register this machine in the shared doc's deviceIds registry
        (so other machines can find its device doc with getDoc, no
        collection list). Read the shared doc first: if another machine
@@ -1363,7 +1444,7 @@ async function saveCloudInner(){
       catch(e2){updateSyncCounts();cloudSetStatus("Sales synced, shop settings sync failed: "+(e2&&e2.code?e2.code+" — ":"")+(e2&&e2.message?e2.message:e2),"This machine's sales uploaded. Tap Sync now to retry settings and machine registration.");return false}
     }
     updateSyncCounts();
-    cloudSetStatus("Connected to cloud","Last synced "+new Date().toLocaleTimeString()+". "+cloudAuthLine()+". Sales from all machines are merged when they come online.");
+    markSyncOk();cloudSetStatus("Connected to cloud","Last synced "+new Date().toLocaleTimeString()+". "+cloudAuthLine()+". Sales from all machines are merged when they come online.");
     return true;
   }catch(e){updateSyncCounts();cloudSetStatus("Cloud sync failed: "+(e&&e.code?e.code+" — ":"")+(e&&e.message?e.message:e),"The sale is still saved in this browser. Tap Sync now when internet is back. "+cloudAuthLine());return false}
 }
@@ -1381,6 +1462,7 @@ async function syncCloudInner(quiet){
   cloudSyncBusy=true;updateSyncCounts();
   try{
     var fsMod=await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
+    await backupBeforeMerge();
     /* Auth check first: never read Firestore unauthenticated. */
     if(!cloudAuth||!cloudAuth.currentUser){
       cloudSyncBusy=false;updateSyncCounts();
@@ -1417,7 +1499,17 @@ async function syncCloudInner(quiet){
          collection list). Readers trust chunkCount in the main doc,
          so stale extra chunks beyond that count are never merged. */
       var cc=Number(payload.chunkCount||0);
-      if(payload.kind==="device"&&cc>1){
+      if(payload.kind==="device-manifest"&&Array.isArray(payload.chunkDocs)){
+        for(var gi=0;gi<payload.chunkDocs.length;gi++){
+          var gsnap=await fsMod.getDoc(fsMod.doc(cloudDb,"pos",payload.chunkDocs[gi]));
+          if(!gsnap.exists()){missingChunks++;continue}
+          var gpayload=parseCloudPayload(gsnap.data());
+          if(!gpayload){missingChunks++;continue}
+          if(gpayload.generation&&payload.generation&&gpayload.generation!==payload.generation&&payload.chunkDocs[gi].indexOf("-g"+payload.generation+"-")>=0){missingChunks++;continue}
+          var gn=mergeCloudRecords(state,gpayload);if(gn)changed=true;
+        }
+      }
+      else if(payload.kind==="device"&&cc>1){
         for(var ci2=1;ci2<cc;ci2++){
           var csnap=await fsMod.getDoc(fsMod.doc(cloudDb,"pos",docId+"-c"+(ci2+1)));
           if(!csnap.exists()){missingChunks++;continue}
@@ -1439,6 +1531,43 @@ async function syncCloudInner(quiet){
   }catch(e){cloudSyncBusy=false;scheduleCloudRetry();updateSyncCounts();cloudSetStatus("Cloud load failed: "+(e&&e.code?e.code+" — ":"")+(e&&e.message?e.message:e),"Using this browser's data. Tap Sync now. "+cloudAuthLine()+". If the error is permission-denied, the Firebase user is not signed in (see Auth above) or the Firestore rules do not allow pos/{docId} for signed-in users.");return false}
 }
 async function loadCloud(){return syncCloud()}
+var preMergeBackupDone=false;
+async function backupBeforeMerge(){
+  if(preMergeBackupDone||!state)return true;
+  try{
+    var payload=JSON.stringify(stateForStorage());
+    await idbTx("readwrite",function(store){return store.put(payload,KEY+"-premerge-backup")});
+    try{localStorage.setItem("yumarib-premerge-at",String(Date.now()))}catch(e){}
+    preMergeBackupDone=true;return true;
+  }catch(e){syncAlert("Pre-merge backup failed: "+saveErrorText(e));return false}
+}
+async function downloadPreMergeBackup(){
+  try{var raw=await idbTx("readonly",function(store){return store.get(KEY+"-premerge-backup")});
+    if(!raw){alert("No pre-merge backup saved yet on this machine.");return}
+    var blob=new Blob([raw],{type:"application/json"});var a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="yumarib-premerge-backup-"+todayStr()+".json";a.click();setTimeout(function(){URL.revokeObjectURL(a.href)},1000);
+  }catch(e){alert("Could not read pre-merge backup: "+saveErrorText(e))}
+}
+function recoverySummary(data){
+  function dates(list,field){var ds=(list||[]).map(function(r){return dateOf(r[field])}).filter(Boolean).sort();return ds.length?ds[0]+" to "+ds[ds.length-1]:"none"}
+  return "sales "+(data.sales||[]).length+" ("+dates(data.sales,"date")+"), jobs "+(data.jobs||[]).length+", payments "+(data.payments||[]).length+" ("+dates(data.payments,"date")+"), debt payments "+(data.payments||[]).filter(function(x){return x.debt}).length;
+}
+async function mergeBackupFiles(files){
+  if(!files||!files.length)return;
+  var parsed=[];
+  for(var i=0;i<files.length;i++){
+    try{var data=JSON.parse(await files[i].text());if(!data||!Array.isArray(data.sales))throw new Error("bad");parsed.push({name:files[i].name,data:data})}
+    catch(e){alert(files[i].name+" is not a Yumarib backup. Nothing merged.");return}
+  }
+  var msg="Recovery merge (does not replace current data):\n"+parsed.map(function(x){return x.name+": "+recoverySummary(x.data)}).join("\n")+"\n\nCurrent: "+recoverySummary(state)+"\n\nMerge by record ID, dedupe sale jobs, keep debt payments. Continue?";
+  if(!confirm(msg))return;
+  await backupBeforeMerge();
+  var beforeSales=state.sales.length,beforePay=state.payments.length;
+  parsed.forEach(function(x){mergeCloudRecords(state,x.data);if(Array.isArray(x.data.products))applySharedDoc(state,{products:x.data.products,users:x.data.users,shop:x.data.shop,sharedUpdatedAt:Number(x.data.sharedUpdatedAt||0),deletedProductIds:x.data.deletedProductIds})});
+  dedupeSaleJobs(state);applyTombstones(state);
+  var ok=await save();await syncCloud();
+  alert("Recovery merge done. Sales "+beforeSales+" -> "+state.sales.length+", payments "+beforePay+" -> "+state.payments.length+(ok?".":" Local save failed, download backup now."));
+  renderAll();
+}
 function downloadBackup(){
   var blob=new Blob([JSON.stringify(state,null,2)],{type:"application/json"});
   var a=document.createElement("a");a.href=URL.createObjectURL(blob);
@@ -1675,7 +1804,7 @@ function recordDebtPayment(name,amt,method,dateStr,note){
   if(amt>bal)return {ok:false,error:"Amount is more than the balance of "+fmt(bal)+"."};
   var iso=debtPaymentIso(dateStr),by=currentUser?currentUser.name:"",remaining=amt,applied=0;
   var targets=state.sales.filter(function(s){return !s.voided&&s.customerName&&s.customerName.toLowerCase()===name.toLowerCase()&&Number(s.balance)>0}).sort(function(a,b){return new Date(a.date)-new Date(b.date)});
-  targets.forEach(function(s){if(remaining<=0)return;var take=Math.min(remaining,Number(s.balance));var pb=Number(s.paid||0);s.paid+=take;s.balance-=take;mergeSalePayment(s,method,take,pb);touchRecord(s);state.payments.push(touchRecord({id:uid(),date:iso,amount:take,method:method,ref:"debt:"+s.id,saleId:s.id,receiptNo:s.receiptNo,customerName:name,debt:true,by:by,note:note||""}));remaining-=take;applied+=take});
+  targets.forEach(function(s){if(remaining<=0)return;var take=Math.min(remaining,Number(s.balance));var pb=Number(s.paid||0);if(!s._initialPayments)s._initialPayments=paymentParts(s);s.paid+=take;s.balance-=take;mergeSalePayment(s,method,take,pb);touchRecord(s);state.payments.push(touchRecord({id:uid(),date:iso,amount:take,method:method,ref:"debt:"+s.id,saleId:s.id,receiptNo:s.receiptNo,customerName:name,debt:true,by:by,note:note||""}));remaining-=take;applied+=take});
   state.jobs.filter(function(j){return j.source!=="sale"&&j.customerName&&j.customerName.toLowerCase()===name.toLowerCase()&&Number(j.balance)>0}).sort(function(a,b){return new Date(a.created)-new Date(b.created)}).forEach(function(j){if(remaining<=0)return;var take=Math.min(remaining,Number(j.balance));j.paid+=take;j.balance-=take;j.updated=new Date().toISOString();touchRecord(j);addJobHistory(j,"Payment","Payment "+fmt(take)+" ("+method+") received"+(note?": "+note:"")+". Paid so far "+fmt(j.paid)+", balance remaining "+fmt(j.balance)+".");state.payments.push(touchRecord({id:uid(),date:iso,amount:take,method:method,ref:"debt:"+j.id,jobId:j.id,customerName:name,debt:true,by:by,note:note||""}));remaining-=take;applied+=take});
   save();
   return {ok:true,applied:applied,balance:customerBalance(name)};
@@ -2007,6 +2136,8 @@ function jobSizeFromName(name){
 }
 function createJobsFromSale(sale){
   if(!sale||!sale.items||sale.voided)return [];
+  /* v53: only origin device creates sale jobs. Other devices receive them by sync, preventing duplicate jobs. Legacy unclaimed sales are claimed by current device only during charge/backfill on that device. */
+  if(sale.deviceId&&sale.deviceId!==DEVICE_ID)return [];
   var created=[];
   var jobItems=sale.items.map(function(it,idx){return {it:it,idx:idx}}).filter(function(x){return isJobItem(x.it)});
   if(!jobItems.length)return created;
@@ -2027,7 +2158,7 @@ function createJobsFromSale(sale){
     if(sz.raw)desc=desc.replace(sz.raw,"").replace(/\s+/g," ").trim();
     if(!desc)desc=String(it.name||"Job");
     state.jobSeq=(state.jobSeq||0)+1;
-    var job={id:uid(),deviceId:sale.deviceId||DEVICE_ID,_syncAt:Date.now(),_modifiedBy:DEVICE_ID,jobNo:"JOB-"+DEVICE_ID+"-"+String(state.jobSeq).padStart(4,"0"),customerName:sale.customerName||"Walk-in",phone:sale.phone||"",description:desc,size:size,qty:it.qty||1,total:total,deposit:paid,depositMethod:sale.payment||"",paid:paid,balance:total-paid,status:"Pending",created:sale.date,updated:sale.date,createdBy:sale.cashierName||sale.cashier||"",history:[],saleId:sale.id,saleReceiptNo:sale.receiptNo,saleItemIndex:x.idx,source:"sale"};
+    var job={id:"job-sale-"+sale.id+"-"+x.idx,deviceId:sale.deviceId||DEVICE_ID,_syncAt:Date.now(),_modifiedBy:DEVICE_ID,jobNo:"JOB-"+(sale.receiptNo||DEVICE_ID)+"-"+(x.idx+1),customerName:sale.customerName||"Walk-in",phone:sale.phone||"",description:desc,size:size,qty:it.qty||1,total:total,deposit:paid,depositMethod:sale.payment||"",paid:paid,balance:total-paid,status:"Pending",created:sale.date,updated:sale.date,createdBy:sale.cashierName||sale.cashier||"",history:[],saleId:sale.id,saleReceiptNo:sale.receiptNo,saleItemIndex:x.idx,source:"sale"};
     job.history.push({at:sale.date,by:job.createdBy,action:"Created",detail:"Created automatically from sale Receipt "+(sale.receiptNo||"")+" (charged "+fmtDT(sale.date)+"). "+(size?("Size "+size+". "):"")+"Quantity "+(it.qty||1)+". Total "+fmt(total)+", deposit "+fmt(paid)+" ("+(sale.payment||"")+")"+", paid "+fmt(paid)+", balance "+fmt(total-paid)+". Status: Pending."});
     state.jobs.push(job);created.push(job);
   });
@@ -2066,7 +2197,7 @@ $("chargeBtn").onclick=async function(){
     items:cart.map(function(it){return {productId:it.productId,name:it.name,category:it.category,qty:it.qty,price:it.price,manualPrice:!!it.manualPrice,flatAmount:!!it.flatAmount}}),
     subtotal:calc.subtotal,discountType:"discounted",discountValue:($("discountedPrice").value===""?null:Math.max(0,Math.floor(Number($("discountedPrice").value)||0))),discountedPrice:($("discountedPrice").value===""?null:Math.max(0,Math.floor(Number($("discountedPrice").value)||0))),discount:calc.discount,total:calc.total,
     paid:paid,balance:balance,payment:balance>0&&paid===0?"Credit":paySummary,payments:payments,customerName:name||"",phone:phone||"",
-    cashReceived:cashReceived,change:cashPart>0?Math.max(0,cashReceived-cashPart):0,voided:false};
+    cashReceived:cashReceived,change:cashPart>0?Math.max(0,cashReceived-cashPart):0,voided:false,_rev:1,_initialPayments:payments};
   state.sales.push(sale);
   /* Every job item in this sale becomes a Job in the Jobs tab, with its description and receipt number. */
   createJobsFromSale(sale);
@@ -2736,6 +2867,9 @@ $("saveShopBtn").onclick=function(){
   $("exportBackupBtn").onclick=downloadBackup;
   $("importBackupBtn").onclick=function(){$("importBackupFile").click()};
   $("importBackupFile").addEventListener("change",function(){restoreBackupFile(this.files[0]);this.value=""});
+$("mergeBackupBtn").onclick=function(){$("mergeBackupFile").click()};
+$("mergeBackupFile").onchange=function(){mergeBackupFiles(Array.prototype.slice.call(this.files||[]));this.value=""};
+$("preMergeBackupBtn").onclick=downloadPreMergeBackup;
 })();
 
 /* ---------- theme (light / dark) + install to desktop ---------- */
