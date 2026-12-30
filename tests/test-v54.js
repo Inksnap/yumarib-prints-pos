@@ -2,8 +2,8 @@ const fs=require('fs'),assert=require('assert');
 const html=fs.readFileSync(__dirname+'/../index.html','utf8');
 const sw=fs.readFileSync(__dirname+'/../sw.js','utf8');
 [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].forEach(m=>new Function(m[1]));
-assert(html.includes('var APP_VERSION=55'));
-assert(sw.includes('yumarib-pos-v55'));
+assert(html.includes('var APP_VERSION=56'));
+assert(sw.includes('yumarib-pos-v56'));
 // preserved behavior
 assert(html.includes('splitPayments=[{method:"",amount:0}]'),'blank Select split');
 assert(html.includes('autoPrintEnabled')&&html.includes('yumarib-auto-print'),'auto-print toggle');

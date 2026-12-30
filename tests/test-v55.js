@@ -2,8 +2,8 @@ const fs=require('fs'),assert=require('assert');
 const html=fs.readFileSync(__dirname+'/../index.html','utf8');
 const sw=fs.readFileSync(__dirname+'/../sw.js','utf8');
 [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].forEach(m=>new Function(m[1]));
-assert(html.includes('var APP_VERSION=55'));
-assert(sw.includes('yumarib-pos-v55'));
+assert(html.includes('var APP_VERSION=56'));
+assert(sw.includes('yumarib-pos-v56'));
 assert(html.includes('var AUTO_SYNC_MS=10000'));
 assert(html.includes('setInterval(function(){autoSyncTick()},AUTO_SYNC_MS)'));
 assert(!html.includes('},120000)'),'old 120s timer removed');
@@ -28,7 +28,7 @@ let syncAlert=m=>alerts.push(m);
 let intervalMs=null,intervalFn=null;
 let setInterval=(fn,ms)=>{intervalFn=fn;intervalMs=ms;return 1};
 var AUTO_SYNC_MS=10000,AUTO_SYNC_MAX_BACKOFF_MS=60000;
-var cloudDirtyGen=0,cloudDirty=false,autoSyncTimer=null,autoSyncBackoffUntil=0,autoSyncFailures=0,printInProgress=false,autoSyncStarted=false,cloudRetryDelay=10000,cloudRetryTimer=null;
+var cloudDirtyGen=0,cloudDirty=false,autoSyncTimer=null,autoSyncBackoffUntil=0,autoSyncFailures=0,printInProgress=false,printStartedAt=0,autoSyncStarted=false,cloudRetryDelay=10000,cloudRetryTimer=null;
 eval(['markCloudDirty','clearCloudDirtyIf','autoSyncBlockedReason','noteAutoSyncFailure','noteAutoSyncSuccess','autoSyncTick','startAutoSync','scheduleCloudRetry','queueCloudSync'].map(extract).join('\n'));
 (async()=>{
  startAutoSync();assert.strictEqual(intervalMs,10000,'10 second interval');
@@ -36,7 +36,7 @@ eval(['markCloudDirty','clearCloudDirtyIf','autoSyncBlockedReason','noteAutoSync
  markCloudDirty();clearCloudDirtyIf(gen);assert.strictEqual(cloudDirty,true,'newer dirty survives upload');
  clearCloudDirtyIf(cloudDirtyGen);assert.strictEqual(cloudDirty,false);
  // blocked states
- document.visibilityState='hidden';assert.strictEqual(await autoSyncTick(),false);document.visibilityState='visible';
+ document.visibilityState='hidden';assert.strictEqual(await autoSyncTick(),true,'v56 hidden syncs');document.visibilityState='visible';
  navigator.onLine=false;assert.strictEqual(autoSyncBlockedReason(),'offline');
  cloudDirty=true;window.listeners.offline();assert(alerts.join(' ').includes('offline'));
  navigator.onLine=true;syncResult=true;let before=syncCalls;await window.listeners.online();assert(syncCalls>before,'online retry');
