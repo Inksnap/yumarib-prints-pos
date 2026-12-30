@@ -2,15 +2,15 @@ const fs=require('fs'),assert=require('assert');
 const html=fs.readFileSync(__dirname+'/../index.html','utf8');
 const sw=fs.readFileSync(__dirname+'/../sw.js','utf8');
 [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].forEach(m=>new Function(m[1]));
-assert(html.includes('var APP_VERSION=56'));
-assert(sw.includes('yumarib-pos-v56'));
+assert(html.includes('var APP_VERSION=57'));
+assert(sw.includes('yumarib-pos-v57'));
 assert(!html.includes('return "hidden"'),'hidden tab no longer blocks sync');
 assert(html.includes('if(changed){persistState()}'),'pull does not mark dirty');
 assert(!html.includes('persistState();markCloudDirty()'),'no viewer dirty loop');
 assert(html.includes('Promise.all(payload.chunkDocs.map'),'parallel chunk pull');
 assert(html.includes('dashDateManual'),'dashboard date rollover');
 assert(html.includes('printStartedAt')&&html.includes('90000'),'stuck print flag auto-clears');
-assert(html.includes('yumarib-auto-sync-v56-seeded'),'first v56 run flushes stuck dirty data');
+assert(html.includes('yumarib-auto-sync-v57-seeded'),'first v56 run flushes stuck dirty data');
 assert(html.includes('splitPayments=[{method:"",amount:0}]'),'blank Select preserved');
 assert(html.includes('autoPrintEnabled')&&html.includes('mergeBackupFiles'),'v53/v54 preserved');
 function extract(name){let s=html.indexOf('function '+name+'(');assert(s>=0,name);if(html.slice(Math.max(0,s-6),s)==='async ')s-=6;let i=html.indexOf('{',s),d=0;for(let j=i;j<html.length;j++){if(html[j]=='{')d++;else if(html[j]=='}'){d--;if(!d)return html.slice(s,j+1)}}throw new Error(name)}

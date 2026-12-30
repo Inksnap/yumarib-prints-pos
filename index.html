@@ -329,6 +329,8 @@ label{display:block;font-size:13px;font-weight:700;margin:10px 0 4px}
     <h2 style="margin:0">Dashboard</h2>
     <input id="dashDate" type="date" style="width:auto">
     <button class="btn" id="printTotalsBtn" type="button">Print / Save totals</button>
+    <button class="btn" id="dashSyncBtn" type="button">Sync now</button>
+    <span class="muted" id="dashSyncStatus" aria-live="polite">Last successful cloud sync: not yet on this machine.</span>
   </div>
   <div class="grid6" style="margin-top:12px">
     <div class="card stat"><div class="label">Total collected</div><div class="value" id="dGrand">₦0</div></div>
@@ -572,7 +574,7 @@ label{display:block;font-size:13px;font-weight:700;margin:10px 0 4px}
       <h3 style="margin-top:0">Cloud backup (online database)</h3>
       <p class="muted">This protects your data if Chrome data is cleared. When the cloud is connected, every sale is saved online as well as in this browser. If the internet drops, the POS still works from this browser and syncs when it is back.</p>
       <p><strong>Status: <span id="cloudStatus">Not set up yet</span></strong></p>
-      <p class="muted">POS code version: <strong>v56</strong> — automatic cloud sync checks every 10 seconds when online, even if this tab is in the background. If this still says v54 or lower after reload, close Chrome completely and reopen it, the old cached copy is still running.</p>
+      <p class="muted">POS code version: <strong>v57</strong> — automatic cloud sync checks every 10 seconds when online, even if this tab is in the background. Every signed-in user can also tap Sync now on the Dashboard. If this still says v56 or lower after reload, close Chrome completely and reopen it, the old cached copy is still running.</p>
       <p class="muted" id="lastSyncLine">Last successful cloud sync: not yet on this machine.</p>
       <p class="muted" id="cloudStatusDetail">Cloud config is built into the website, no paste needed on this machine. The box below shows the built-in config; only change it here if the Firebase project ever changes.</p>
       <p><strong>This machine:</strong> <span id="machineId">—</span> <span class="muted" id="machineNameLabel"></span></p>
@@ -683,11 +685,11 @@ function autoPrintEnabled(){try{return localStorage.getItem(AUTO_PRINT_KEY)!=="0
 function setAutoPrintEnabled(on){try{localStorage.setItem(AUTO_PRINT_KEY,on?"1":"0")}catch(e){}}
 /* Stamp a record with the machine that last changed it, so the merge can
    tell a new version from an old one. deviceId is who created it. */
-var APP_VERSION=56;
+var APP_VERSION=57;
 var lastSyncOkAt=0;try{lastSyncOkAt=Number(localStorage.getItem("yumarib-last-sync-ok")||0)||0}catch(e){}
 function syncAlert(msg){var el=document.getElementById("syncAlert");if(!el)return;if(msg){el.textContent="⚠ "+msg+" Last successful cloud sync: "+(lastSyncOkAt?new Date(lastSyncOkAt).toLocaleString():"never on this machine")+". Do not clear Chrome. Download full backup in Admin > Shop.";el.style.display="block"}else el.style.display="none"}
-function renderLastSyncLine(){var el=document.getElementById("lastSyncLine");if(el)el.textContent="Last successful cloud sync: "+(lastSyncOkAt?new Date(lastSyncOkAt).toLocaleString():"not yet on this machine")+". Auto-sync checks every 10 seconds when online and this tab is visible."}
-function markSyncOk(){lastSyncOkAt=Date.now();try{localStorage.setItem("yumarib-last-sync-ok",String(lastSyncOkAt))}catch(e){}syncAlert("");renderLastSyncLine()}
+function renderLastSyncLine(){var el=document.getElementById("lastSyncLine");if(el)el.textContent="Last successful cloud sync: "+(lastSyncOkAt?new Date(lastSyncOkAt).toLocaleString():"not yet on this machine")+". Auto-sync checks every 10 seconds when online, even in the background.";try{renderDashSync()}catch(e){}}
+function markSyncOk(){lastSyncOkAt=Date.now();try{localStorage.setItem("yumarib-last-sync-ok",String(lastSyncOkAt))}catch(e){}syncAlert("");if(typeof dashSyncState!=="undefined"&&dashSyncState!=="syncing"){dashSyncState="success";dashSyncMessage=""}renderLastSyncLine()}
 function touchRecord(r){if(!r)return r;r._syncAt=Date.now();r._rev=(Number(r._rev||0)+1);r._modifiedBy=DEVICE_ID;if(!r.deviceId)r.deviceId=DEVICE_ID;return r}
 /* v53 old-tab block: a newer POS version in another tab blocks saves/charges in this old tab. */
 var versionBlocked=false;
@@ -1243,7 +1245,7 @@ var lastSyncCounts={mine:0,other:0,total:0};
 function isValidFirebaseConfig(c){return !!(c&&c.apiKey&&c.apiKey.indexOf("AIza")==0&&c.apiKey.length>=20&&c.apiKey.indexOf("redacted")==-1&&c.apiKey.indexOf("\u2026")==-1&&c.projectId&&c.appId)}
 function maskedApiKey(k){return (typeof k==="string"&&k.length>10)?(k.slice(0,6)+"\u2026"+k.slice(-4)):("not set")}
 function getFirebaseConfig(){try{var raw=localStorage.getItem(FIREBASE_CONFIG_KEY);if(raw){var c=JSON.parse(raw);if(isValidFirebaseConfig(c))return c;/* A stored override holding a masked key or any invalid key must never be used: drop it and fall back to the built-in config. */try{localStorage.removeItem(FIREBASE_CONFIG_KEY)}catch(e2){}}}catch(e){}return isValidFirebaseConfig(DEFAULT_FIREBASE_CONFIG)?DEFAULT_FIREBASE_CONFIG:null}
-function cloudSetStatus(s,d){cloudStatusText=s;if(/failed|blocked|incomplete|too large|error/i.test(s))syncAlert(s);var el=$("cloudStatus");if(el)el.textContent=s;var el2=$("cloudStatusDetail");if(el2&&d)el2.textContent=d;try{renderMachineInfo()}catch(e){}}
+function cloudSetStatus(s,d){cloudStatusText=s;if(/failed|blocked|incomplete|too large|error/i.test(s)){syncAlert(s);if(typeof dashSyncState!=="undefined"&&dashSyncState!=="syncing"){dashSyncState="failure";dashSyncMessage=s;try{renderDashSync()}catch(e){}}}var el=$("cloudStatus");if(el)el.textContent=s;var el2=$("cloudStatusDetail");if(el2&&d)el2.textContent=d;try{renderMachineInfo()}catch(e){}}
 var cloudStatusText="Not set up yet";
 function renderMachineInfo(){
   var el=$("machineId");if(el)el.textContent="POS-"+DEVICE_ID+(getDeviceName()?" ("+getDeviceName()+")":"");
@@ -1256,12 +1258,12 @@ function renderMachineInfo(){
 }
 function updateSyncCounts(){renderMachineInfo()}
 var cloudRetryTimer=null,cloudRetryDelay=10000,cloudSaveBusy=false,cloudSavePending=false,cloudInitPromise=null,cloudSyncPromise=null,cloudSavePromise=null;
-/* v56 automatic sync: check cloud every 10 seconds, upload only when
+/* v57 automatic sync: check cloud every 10 seconds, upload only when
    this machine has unsynced local changes (dirty). Dirty state is kept
    in localStorage so a reload before upload still knows to sync. */
 var AUTO_SYNC_MS=10000,AUTO_SYNC_MAX_BACKOFF_MS=60000;
 var cloudDirtyGen=0,cloudDirty=false;
-try{cloudDirtyGen=Number(localStorage.getItem("yumarib-cloud-dirty-gen")||0)||0;cloudDirty=localStorage.getItem("yumarib-cloud-dirty")==="1";if(localStorage.getItem("yumarib-auto-sync-v56-seeded")!=="1"){localStorage.setItem("yumarib-auto-sync-v56-seeded","1");cloudDirty=true;cloudDirtyGen++;localStorage.setItem("yumarib-cloud-dirty","1");localStorage.setItem("yumarib-cloud-dirty-gen",String(cloudDirtyGen))}}catch(e){}
+try{cloudDirtyGen=Number(localStorage.getItem("yumarib-cloud-dirty-gen")||0)||0;cloudDirty=localStorage.getItem("yumarib-cloud-dirty")==="1";if(localStorage.getItem("yumarib-auto-sync-v57-seeded")!=="1"){localStorage.setItem("yumarib-auto-sync-v57-seeded","1");cloudDirty=true;cloudDirtyGen++;localStorage.setItem("yumarib-cloud-dirty","1");localStorage.setItem("yumarib-cloud-dirty-gen",String(cloudDirtyGen))}}catch(e){}
 var autoSyncTimer=null,autoSyncBackoffUntil=0,autoSyncFailures=0,printInProgress=false,printStartedAt=0,autoSyncStarted=false,seenCloudDocs={};
 function markCloudDirty(){cloudDirty=true;cloudDirtyGen++;try{localStorage.setItem("yumarib-cloud-dirty","1");localStorage.setItem("yumarib-cloud-dirty-gen",String(cloudDirtyGen))}catch(e){}}
 function clearCloudDirtyIf(gen){if(gen===cloudDirtyGen){cloudDirty=false;try{localStorage.removeItem("yumarib-cloud-dirty")}catch(e){}}}
@@ -1300,6 +1302,46 @@ function startAutoSync(){
 }
 function scheduleCloudRetry(){/* v55: the 10-second auto-sync is the retry loop. Failure only sets backoff; no competing retry timer. */noteAutoSyncFailure()}
 function queueCloudSync(){markCloudDirty();/* v55: no separate upload timer competing with Charge/print. The 10-second auto-sync uploads dirty data; Sync now remains immediate. */}
+/* v57: Dashboard Sync now for EVERY signed-in user (admin and staff).
+   Same safe syncCloud() as Admin; no role check here on purpose, so a
+   viewer/boss/staff account can pull fresh sales without Admin access. */
+var dashSyncState="idle",dashSyncMessage="";
+function renderDashSync(){
+  var btn=document.getElementById("dashSyncBtn"),st=document.getElementById("dashSyncStatus");
+  var last=lastSyncOkAt?new Date(lastSyncOkAt).toLocaleString():"not yet on this machine";
+  if(btn){btn.disabled=(dashSyncState==="syncing");btn.textContent=(dashSyncState==="syncing")?"Syncing...":"Sync now"}
+  if(!st)return;
+  if(dashSyncState==="syncing")st.textContent="Syncing all machines... Last successful cloud sync: "+last+".";
+  else if(dashSyncState==="success")st.textContent="Synced. Last successful cloud sync: "+last+".";
+  else if(dashSyncState==="failure")st.textContent="Sync failed"+(dashSyncMessage?": "+dashSyncMessage:"")+". Last successful cloud sync: "+last+". Tap Sync now to retry.";
+  else if(dashSyncState==="paused")st.textContent=(dashSyncMessage||"Sync paused.")+" Last successful cloud sync: "+last+".";
+  else st.textContent="Last successful cloud sync: "+last+". Auto-sync checks every 10 seconds.";
+}
+function setDashSyncState(state,msg){dashSyncState=state;dashSyncMessage=msg||"";renderDashSync()}
+async function dashboardSyncNow(){
+  if(dashSyncState==="syncing"){renderDashSync();return false}/* no overlap, keep Syncing state */
+  if(cloudSyncPromise||cloudSavePromise||cloudBusy){setDashSyncState("paused","Sync already running, please wait.");return false}
+  var reason=autoSyncBlockedReason();
+  if(reason==="printing"){setDashSyncState("paused","Sync paused while printing. It will sync automatically after printing.");return false}
+  if(reason==="charging"){setDashSyncState("paused","Sync paused while charging a sale. It will sync automatically after Charge.");return false}
+  if(reason==="offline"){setDashSyncState("failure","Internet is offline");syncAlert("Internet is offline. Sales are saved in this browser and will sync automatically when internet returns.");return false}
+  if(reason==="old-tab"){setDashSyncState("failure","Old POS tab blocked. Reload this tab before syncing");syncAlert("Old POS tab blocked. Reload this tab before syncing.");return false}
+  /* Manual Sync now bypasses auto-sync backoff on purpose. */
+  setDashSyncState("syncing","");updateSyncCounts();
+  try{
+    await initCloud();
+    if(!cloudReady||!cloudDb){setDashSyncState("failure",cloudStatusText||"Not connected to cloud yet");updateSyncCounts();return false}
+    var ok=await syncCloud();
+    updateSyncCounts();
+    if(ok){setDashSyncState("success","");return true}
+    setDashSyncState("failure",cloudStatusText||"Cloud sync failed");return false;
+  }catch(e){
+    updateSyncCounts();
+    var msg=((e&&e.code)?e.code+" — ":"")+((e&&e.message)?e.message:e);
+    setDashSyncState("failure",msg);syncAlert("Cloud sync failed: "+msg);return false;
+  }
+}
+var _dashSyncBtn=document.getElementById("dashSyncBtn");if(_dashSyncBtn)_dashSyncBtn.onclick=function(){dashboardSyncNow()};
 async function initCloud(){
   if(cloudInitPromise)return cloudInitPromise;
   cloudInitPromise=initCloudInner();
@@ -2410,6 +2452,7 @@ var dashDateManual=false;
 function renderDashboard(){
   /* v56: an overnight viewer tab must roll to today, not stay on
      yesterday and look like sync stopped. Manual date pick is kept. */
+  renderDashSync();/* v57: every user/role sees Dashboard sync state */
   if(!dashDateManual)$("dashDate").value=todayStr();
   var d=$("dashDate").value||todayStr();$("dashDate").value=d;
   var list=salesOn(d);
