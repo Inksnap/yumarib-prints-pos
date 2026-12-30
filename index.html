@@ -572,7 +572,7 @@ label{display:block;font-size:13px;font-weight:700;margin:10px 0 4px}
       <h3 style="margin-top:0">Cloud backup (online database)</h3>
       <p class="muted">This protects your data if Chrome data is cleared. When the cloud is connected, every sale is saved online as well as in this browser. If the internet drops, the POS still works from this browser and syncs when it is back.</p>
       <p><strong>Status: <span id="cloudStatus">Not set up yet</span></strong></p>
-      <p class="muted">POS code version: <strong>v55</strong> — automatic cloud sync checks every 10 seconds when online and this tab is visible. If this still says v54 or lower after reload, close Chrome completely and reopen it, the old cached copy is still running.</p>
+      <p class="muted">POS code version: <strong>v56</strong> — automatic cloud sync checks every 10 seconds when online, even if this tab is in the background. If this still says v54 or lower after reload, close Chrome completely and reopen it, the old cached copy is still running.</p>
       <p class="muted" id="lastSyncLine">Last successful cloud sync: not yet on this machine.</p>
       <p class="muted" id="cloudStatusDetail">Cloud config is built into the website, no paste needed on this machine. The box below shows the built-in config; only change it here if the Firebase project ever changes.</p>
       <p><strong>This machine:</strong> <span id="machineId">—</span> <span class="muted" id="machineNameLabel"></span></p>
@@ -683,7 +683,7 @@ function autoPrintEnabled(){try{return localStorage.getItem(AUTO_PRINT_KEY)!=="0
 function setAutoPrintEnabled(on){try{localStorage.setItem(AUTO_PRINT_KEY,on?"1":"0")}catch(e){}}
 /* Stamp a record with the machine that last changed it, so the merge can
    tell a new version from an old one. deviceId is who created it. */
-var APP_VERSION=55;
+var APP_VERSION=56;
 var lastSyncOkAt=0;try{lastSyncOkAt=Number(localStorage.getItem("yumarib-last-sync-ok")||0)||0}catch(e){}
 function syncAlert(msg){var el=document.getElementById("syncAlert");if(!el)return;if(msg){el.textContent="⚠ "+msg+" Last successful cloud sync: "+(lastSyncOkAt?new Date(lastSyncOkAt).toLocaleString():"never on this machine")+". Do not clear Chrome. Download full backup in Admin > Shop.";el.style.display="block"}else el.style.display="none"}
 function renderLastSyncLine(){var el=document.getElementById("lastSyncLine");if(el)el.textContent="Last successful cloud sync: "+(lastSyncOkAt?new Date(lastSyncOkAt).toLocaleString():"not yet on this machine")+". Auto-sync checks every 10 seconds when online and this tab is visible."}
@@ -1096,7 +1096,7 @@ function dedupeSaleJobs(localState){
 }
 function mergeCloudRecords(localState,doc){
   if(!doc)return 0;
-  var before=(localState.sales||[]).length+(localState.jobs||[]).length;
+  var before=(localState.sales||[]).length+(localState.jobs||[]).length+(localState.payments||[]).length+(localState.expenses||[]).length+(localState.customers||[]).length;
   mergeTombstones(localState,doc);
   localState.payments=mergeList(localState.payments,doc.payments,function(r){return r.id},function(a,b){return recordNewer(a,b)});
   var allPay=localState.payments;
@@ -1110,7 +1110,7 @@ function mergeCloudRecords(localState,doc){
   localState.sales=(localState.sales||[]).map(function(x){return mergeSale(x,x,allPay)});
   localState.jobs=(localState.jobs||[]).map(function(x){return mergeJob(x,x,allPay)});
   dedupeSaleJobs(localState);applyTombstones(localState);
-  return ((localState.sales||[]).length+(localState.jobs||[]).length)-before;
+  return ((localState.sales||[]).length+(localState.jobs||[]).length+(localState.payments||[]).length+(localState.expenses||[]).length+(localState.customers||[]).length)-before;
 }
 /* ---------- products / users merge (fix for new products vanishing) ----------
    ROOT CAUSE (2026-11-16): a new product was saved locally, but the cloud
@@ -1256,18 +1256,22 @@ function renderMachineInfo(){
 }
 function updateSyncCounts(){renderMachineInfo()}
 var cloudRetryTimer=null,cloudRetryDelay=10000,cloudSaveBusy=false,cloudSavePending=false,cloudInitPromise=null,cloudSyncPromise=null,cloudSavePromise=null;
-/* v55 automatic sync: check cloud every 10 seconds, upload only when
+/* v56 automatic sync: check cloud every 10 seconds, upload only when
    this machine has unsynced local changes (dirty). Dirty state is kept
    in localStorage so a reload before upload still knows to sync. */
 var AUTO_SYNC_MS=10000,AUTO_SYNC_MAX_BACKOFF_MS=60000;
 var cloudDirtyGen=0,cloudDirty=false;
-try{cloudDirtyGen=Number(localStorage.getItem("yumarib-cloud-dirty-gen")||0)||0;cloudDirty=localStorage.getItem("yumarib-cloud-dirty")==="1";if(localStorage.getItem("yumarib-auto-sync-v55-seeded")!=="1"){localStorage.setItem("yumarib-auto-sync-v55-seeded","1");cloudDirty=true;cloudDirtyGen++;localStorage.setItem("yumarib-cloud-dirty","1");localStorage.setItem("yumarib-cloud-dirty-gen",String(cloudDirtyGen))}}catch(e){}
-var autoSyncTimer=null,autoSyncBackoffUntil=0,autoSyncFailures=0,printInProgress=false,autoSyncStarted=false,seenCloudDocs={};
+try{cloudDirtyGen=Number(localStorage.getItem("yumarib-cloud-dirty-gen")||0)||0;cloudDirty=localStorage.getItem("yumarib-cloud-dirty")==="1";if(localStorage.getItem("yumarib-auto-sync-v56-seeded")!=="1"){localStorage.setItem("yumarib-auto-sync-v56-seeded","1");cloudDirty=true;cloudDirtyGen++;localStorage.setItem("yumarib-cloud-dirty","1");localStorage.setItem("yumarib-cloud-dirty-gen",String(cloudDirtyGen))}}catch(e){}
+var autoSyncTimer=null,autoSyncBackoffUntil=0,autoSyncFailures=0,printInProgress=false,printStartedAt=0,autoSyncStarted=false,seenCloudDocs={};
 function markCloudDirty(){cloudDirty=true;cloudDirtyGen++;try{localStorage.setItem("yumarib-cloud-dirty","1");localStorage.setItem("yumarib-cloud-dirty-gen",String(cloudDirtyGen))}catch(e){}}
 function clearCloudDirtyIf(gen){if(gen===cloudDirtyGen){cloudDirty=false;try{localStorage.removeItem("yumarib-cloud-dirty")}catch(e){}}}
 function autoSyncBlockedReason(){
   if(versionBlocked)return "old-tab";
-  if(typeof document!=="undefined"&&document.visibilityState&&document.visibilityState!=="visible")return "hidden";
+  /* v56: a hidden/background tab must still sync. v55 paused forever
+     while the shop PC tab or a viewer's phone was in the background,
+     so PC sales never uploaded and viewers never pulled. Browsers
+     throttle hidden timers, but they still fire. */
+  if(printInProgress&&printStartedAt&&Date.now()-printStartedAt>90000){printInProgress=false;printStartedAt=0}
   if(typeof navigator!=="undefined"&&navigator.onLine===false)return "offline";
   if(printInProgress)return "printing";
   if(typeof chargeInProgress!=="undefined"&&chargeInProgress)return "charging";
@@ -1291,8 +1295,8 @@ function startAutoSync(){
   window.addEventListener("online",function(){autoSyncBackoffUntil=0;autoSyncTick()});
   window.addEventListener("offline",function(){if(cloudDirty)syncAlert("Internet is offline. Sales are saved in this browser and will sync automatically when internet returns.")});
   document.addEventListener("visibilitychange",function(){if(document.visibilityState==="visible")autoSyncTick()});
-  window.addEventListener("beforeprint",function(){printInProgress=true});
-  window.addEventListener("afterprint",function(){printInProgress=false});
+  window.addEventListener("beforeprint",function(){printInProgress=true;printStartedAt=Date.now()});
+  window.addEventListener("afterprint",function(){printInProgress=false;printStartedAt=0});
 }
 function scheduleCloudRetry(){/* v55: the 10-second auto-sync is the retry loop. Failure only sets backoff; no competing retry timer. */noteAutoSyncFailure()}
 function queueCloudSync(){markCloudDirty();/* v55: no separate upload timer competing with Charge/print. The 10-second auto-sync uploads dirty data; Sync now remains immediate. */}
@@ -1557,8 +1561,12 @@ async function syncCloudInner(quiet){
          so stale extra chunks beyond that count are never merged. */
       var cc=Number(payload.chunkCount||0);
       if(payload.kind==="device-manifest"&&Array.isArray(payload.chunkDocs)){
+        /* v56: download chunks in parallel. Sequential 10-chunk pulls
+           took minutes on viewer phones, so sync looked stuck. */
+        var _gsnaps=await Promise.all(payload.chunkDocs.map(function(cd){return fsMod.getDoc(fsMod.doc(cloudDb,"pos",cd)).catch(function(){return null})}));
         for(var gi=0;gi<payload.chunkDocs.length;gi++){
-          var gsnap=await fsMod.getDoc(fsMod.doc(cloudDb,"pos",payload.chunkDocs[gi]));
+          var gsnap=_gsnaps[gi];
+          if(!gsnap){missingChunks++;continue}
           if(!gsnap.exists()){missingChunks++;continue}
           var gpayload=parseCloudPayload(gsnap.data());
           if(!gpayload){missingChunks++;continue}
@@ -1579,7 +1587,7 @@ async function syncCloudInner(quiet){
       if(missingChunks===_missingBefore)seenCloudDocs[docId]=_sig;
      }catch(devErr){syncErrors.push(deviceIds[i]+": "+(devErr&&devErr.code?devErr.code+" ":"")+(devErr&&devErr.message?devErr.message:devErr))}
     }
-    if(changed){persistState();markCloudDirty()}
+    if(changed){persistState()} /* v56: pulling other machines' records must not mark this viewer dirty or re-upload its own doc every pull. Only local saves mark dirty. */
     /* v55 dirty-only upload: a clean 10-second check still pulls/merges
        cloud changes above, but does not re-upload this machine. */
     var ok=true;
@@ -2383,7 +2391,7 @@ function receiptText(s){
 }
 function printReceipt(s){
   if(!s)return;
-  printInProgress=true;
+  printInProgress=true;printStartedAt=Date.now();
   try{$("printArea").innerHTML=receiptHtml(s)}
   catch(e){try{$("printArea").innerHTML='<div class="receipt"><pre style="white-space:pre-wrap;font-family:monospace">'+esc(receiptText(s))+"</pre></div>"}catch(e2){}}
   try{window.print()}catch(e){printInProgress=false;alert("Print could not start. Sale is saved. Use Reprint last receipt.")}
@@ -2398,7 +2406,11 @@ function sendWhatsAppReceipt(s){
 }
 /* ---------- dashboard ---------- */
 function salesOn(date){return state.sales.filter(function(s){return dateOf(s.date)===date&&!s.voided})}
+var dashDateManual=false;
 function renderDashboard(){
+  /* v56: an overnight viewer tab must roll to today, not stay on
+     yesterday and look like sync stopped. Manual date pick is kept. */
+  if(!dashDateManual)$("dashDate").value=todayStr();
   var d=$("dashDate").value||todayStr();$("dashDate").value=d;
   var list=salesOn(d);
   var _late=latePaymentExtra(d,d);
@@ -2447,7 +2459,7 @@ function renderClosing(d){
   var saved=state.closings.filter(function(c){return c.date===d})[0];
   $("closingSaved").textContent=saved?("Saved "+new Date(saved.savedAt).toLocaleString()+" by "+saved.by+". Counted "+fmt(saved.countedCash)+", difference "+fmt(saved.difference)+"."):"";
 }
-$("dashDate").addEventListener("change",renderDashboard);
+$("dashDate").addEventListener("change",function(){dashDateManual=($("dashDate").value!==todayStr());renderDashboard()});
 $("dashOwingBtn").onclick=function(){switchTab("owing")};
 /* ---------- print / save totals by category + money by payment ----------
    Sheet is money collected only: the four categories, Categories total,
